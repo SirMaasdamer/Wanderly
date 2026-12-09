@@ -1,0 +1,10 @@
+{
+  "name": "wanderly",
+  "private": true,
+  "type": "module",
+  "description": "Wspólne planowanie wyjazdów: budżet, wydatki, listy i rozliczenie.",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node scripts/test.mjs"
+  }
+}

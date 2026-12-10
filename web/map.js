@@ -1,17 +1,20 @@
-// Prosta mapa bez zewnętrznych bibliotek: kafelki CARTO Voyager (dane OpenStreetMap), przesuwanie palcem, zoom dwoma palcami,
+// Prosta mapa bez zewnętrznych bibliotek: kafelki CARTO albo OpenStreetMap, przesuwanie palcem, zoom dwoma palcami,
 // podwójne stuknięcie, kółko myszy i przyciski +/−. Pinezki to przyciski z data-id.
 import { project, unproject, fitView, esc } from './logic.js';
 
 const TILE = 256, MINZ = 2, MAXZ = 18;
-// Pastelowy podkład CARTO „Voyager” w wysokiej rozdzielczości (darmowy przy małym ruchu, wymaga podpisu OSM i CARTO)
-const SUB = ['a', 'b', 'c', 'd'];
-const tileUrl = (z, x, y) => `https://${SUB[(x + y) % 4]}.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}@2x.png`;
+// Podkład: CARTO „Voyager” @2x, gdy w config.js jest klucz (window.APP_CONFIG.cartoKey, darmowy z carto.com/basemaps/apikey);
+// bez klucza kafelki OpenStreetMap złagodzone filtrem CSS (klasa .osm).
+const CARTO_KEY = (window.APP_CONFIG || {}).cartoKey || '';
+const tileUrl = CARTO_KEY
+  ? (z, x, y) => `https://basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}@2x.png?key=${encodeURIComponent(CARTO_KEY)}`
+  : (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
 
 export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker } = {}) {
-  el.classList.add('map');
+  el.classList.add('map'); if (!CARTO_KEY) el.classList.add('osm');
   el.innerHTML = `<div class="map-pane"><div class="map-tiles"></div><svg class="map-path" aria-hidden="true"><polyline/></svg><div class="map-pins"></div></div>
     <div class="map-zoom"><button type="button" data-z="1" aria-label="Przybliż">+</button><button type="button" data-z="-1" aria-label="Oddal">−</button></div>
-    <div class="map-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a></div>`;
+    <div class="map-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> ${CARTO_KEY ? '© <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>' : ''}</div>`;
   const pane = el.querySelector('.map-pane'), tilesEl = el.querySelector('.map-tiles'), pinsEl = el.querySelector('.map-pins');
   const pathEl = el.querySelector('.map-path polyline');
   let zoom = z, c = project(lat, lng, z), markers = [], selected = null, path = [];

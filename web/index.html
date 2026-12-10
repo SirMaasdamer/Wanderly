@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- Polityka bezpieczeństwa: kod tylko z tej strony (biblioteki leżą w vendor/), połączenia tylko z bazą Supabase.
      GitHub Pages nie pozwala ustawić nagłówków, dlatego meta. Ramki blokuje theme.js. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.basemaps.cartocdn.com https://b.basemaps.cartocdn.com https://c.basemaps.cartocdn.com https://d.basemaps.cartocdn.com; font-src 'self' data:; worker-src 'self'; connect-src 'self' https://kgooatbwgpnfabrmuwzl.supabase.co wss://kgooatbwgpnfabrmuwzl.supabase.co; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://basemaps.cartocdn.com https://tile.openstreetmap.org; font-src 'self' data:; worker-src 'self'; connect-src 'self' https://kgooatbwgpnfabrmuwzl.supabase.co wss://kgooatbwgpnfabrmuwzl.supabase.co; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>Wanderly</title>
@@ -281,6 +281,8 @@ textarea.i{width:100%;border:1.5px solid var(--line);background:var(--surface);b
 .tripmap{position:relative;border-radius:26px;overflow:hidden;box-shadow:0 10px 30px rgba(11,79,108,.18);border:1px solid var(--line)}
 .tripmap #map{height:min(58vh,520px);background:#E8EEF0}
 .map-tiles img{filter:saturate(1.08)}
+.map.osm .map-tiles{filter:saturate(.62) brightness(1.06) contrast(.92) sepia(.08)}
+:root[data-theme="dark"] .map.osm .map-tiles{filter:saturate(.5) brightness(.7) contrast(1.05)}
 .map-path{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
 .map-path polyline{fill:none;stroke:var(--sea-2);stroke-width:3;stroke-dasharray:2 7;stroke-linecap:round;stroke-linejoin:round;opacity:.85}
 .pin{position:absolute;left:0;top:0;width:42px;height:50px;margin:-50px 0 0 -21px;border:0;padding:0;background:none;pointer-events:auto}

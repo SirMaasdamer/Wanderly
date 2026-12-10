@@ -242,3 +242,32 @@ export function distanceKm(a, b) {
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h));
 }
+
+// ===================== Linki z Google Maps =====================
+export const extractUrl = text => (/https?:\/\/[^\s<>"']+/i.exec(String(text || '')) || [])[0] || null;
+export const isGoogleMaps = url => /^https:\/\/(maps\.app\.goo\.gl\/|goo\.gl\/maps\/|(www\.|maps\.)?google\.[a-z.]{2,8}\/maps|maps\.google\.[a-z.]{2,8}(\/|\?|$))/i.test(url || '');
+// Nazwa miejsca z adresu: /maps/place/<Nazwa>/… albo ?q=<nazwa> (gdy to nie współrzędne)
+export function mapsName(urls) {
+  for (const u of [].concat(urls || [])) {
+    const s = String(u || '');
+    let m = /\/maps\/place\/([^/@?]+)/.exec(s);
+    if (m) return decodeURIComponent(m[1].replace(/\+/g, ' ')).trim();
+    m = /[?&](?:q|query)=([^&#]+)/.exec(s);
+    if (m) { const v = decodeURIComponent(m[1].replace(/\+/g, ' ')).trim(); if (v && !/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(v)) return v; }
+  }
+  return null;
+}
+// Nazwa z tekstu udostępnionego razem z linkiem (pierwsza linia, która nie jest linkiem)
+export function sharedTitle(text) {
+  const line = String(text || '').split(/\n/).map(x => x.trim()).find(x => x && !/https?:\/\//.test(x));
+  return line ? line.slice(0, 120) : null;
+}
+// Rodzaj miejsca zgadywany po nazwie
+export function guessKind(name) {
+  const n = String(name || '').toLowerCase();
+  if (/plaż|beach|παραλ|lagoon|lagun|zatok|bay\b|plage|spiaggia/.test(n)) return 'beach';
+  if (/restaur|tawern|tavern|ταβ|cafe|kawiar|bistro|bar\b|pizz|gyros|bakery|piekar|food/.test(n)) return 'food';
+  if (/hotel|apartament|apartment|villa|willa|hostel|camping|kemping|nocleg|resort|rooms|studios/.test(n)) return 'stay';
+  if (/wąwóz|wawoz|gorge|φαράγγ|góra|gora|mount|park|szlak|trail|wodospad|waterfall|jaskini|cave|jezior|lake|las\b|forest|punkt widok|viewpoint/.test(n)) return 'nature';
+  return 'sight';
+}

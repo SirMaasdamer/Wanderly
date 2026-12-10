@@ -19,8 +19,9 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 - Koszty zapisuje funkcja `save_expense` (koszt + udziały w jednej transakcji, suma udziałów = `amount_pln`).
   Kursy walut: `fx_rate(waluta, data)` pyta NBP (tabela A, rozszerzenie `http`) i trzyma wynik w `private.fx_rates`.
 - Miejsca: tabela `places`; wyszukiwanie `geocode(tekst, lat, lng)` przez Nominatim (User-Agent Wanderly, 1 zapytanie/s,
-  pamięć 30 dni w `private.geocode_cache`). Mapa w `web/map.js` bez bibliotek, kafelki z tile.openstreetmap.org
-  (w CSP `img-src`, z podpisem © OpenStreetMap).
+  pamięć 30 dni w `private.geocode_cache`). Główna droga dodawania: link z Map Google; krótkie linki (maps.app.goo.gl)
+  rozwija `resolve_maps_link(url)` (tylko adresy Google Maps), a współrzędne i nazwę wyciąga `logic.js`.
+  Mapa w `web/map.js` bez bibliotek, kafelki CARTO Voyager @2x (w CSP `img-src`, podpis © OpenStreetMap © CARTO).
 - Zgłoszenia: tabela `feedback` (każdy widzi swoje), autor aplikacji w `private.admins` (wpisany ręcznie, poza migracjami)
   widzi wszystkie przez `feedback_all()` i odpowiada przez `feedback_answer()`.
 - Kwoty w logice liczymy w groszach (`cents`), żeby rozliczenie zawsze się sumowało.

@@ -1,17 +1,20 @@
-// Prosta mapa bez zewnętrznych bibliotek: kafelki OpenStreetMap, przesuwanie palcem, zoom dwoma palcami,
+// Prosta mapa bez zewnętrznych bibliotek: kafelki CARTO Voyager (dane OpenStreetMap), przesuwanie palcem, zoom dwoma palcami,
 // podwójne stuknięcie, kółko myszy i przyciski +/−. Pinezki to przyciski z data-id.
 import { project, unproject, fitView, esc } from './logic.js';
 
 const TILE = 256, MINZ = 2, MAXZ = 18;
-const tileUrl = (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+// Pastelowy podkład CARTO „Voyager” w wysokiej rozdzielczości (darmowy przy małym ruchu, wymaga podpisu OSM i CARTO)
+const SUB = ['a', 'b', 'c', 'd'];
+const tileUrl = (z, x, y) => `https://${SUB[(x + y) % 4]}.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}@2x.png`;
 
 export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker } = {}) {
   el.classList.add('map');
-  el.innerHTML = `<div class="map-pane"><div class="map-tiles"></div><div class="map-pins"></div></div>
+  el.innerHTML = `<div class="map-pane"><div class="map-tiles"></div><svg class="map-path" aria-hidden="true"><polyline/></svg><div class="map-pins"></div></div>
     <div class="map-zoom"><button type="button" data-z="1" aria-label="Przybliż">+</button><button type="button" data-z="-1" aria-label="Oddal">−</button></div>
-    <div class="map-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></div>`;
+    <div class="map-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a></div>`;
   const pane = el.querySelector('.map-pane'), tilesEl = el.querySelector('.map-tiles'), pinsEl = el.querySelector('.map-pins');
-  let zoom = z, c = project(lat, lng, z), markers = [], selected = null;
+  const pathEl = el.querySelector('.map-path polyline');
+  let zoom = z, c = project(lat, lng, z), markers = [], selected = null, path = [];
   const tiles = new Map();
   const size = () => ({ w: el.clientWidth || 320, h: el.clientHeight || 240 });
 
@@ -32,6 +35,7 @@ export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker }
       img.style.transform = `translate(${x * TILE - ox}px,${y * TILE - oy}px)`;
     }
     for (const [k, img] of tiles) if (!need.has(k)) { img.remove(); tiles.delete(k); }
+    pathEl.setAttribute('points', path.map(q => { const p = project(q.lat, q.lng, zoom); return `${(p.x - ox).toFixed(1)},${(p.y - oy).toFixed(1)}`; }).join(' '));
     for (const m of markers) {
       const p = project(m.lat, m.lng, zoom);
       m.el.style.transform = `translate(${p.x - ox}px,${p.y - oy}px)`;
@@ -52,8 +56,9 @@ export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker }
     markers = list.filter(m => Number.isFinite(m.lat) && Number.isFinite(m.lng)).map(m => {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'pin' + (m.muted ? ' muted' : ''); b.dataset.pin = m.id;
+      if (m.kind) b.dataset.kind = m.kind;
       b.setAttribute('aria-label', m.title || 'Miejsce');
-      b.innerHTML = `<span>${esc(m.label || '•')}</span>`;
+      b.innerHTML = `<span>${esc(m.label || '•')}</span>${m.badge != null ? `<i>${esc(m.badge)}</i>` : ''}${m.muted ? '<b>✓</b>' : ''}`;
       pinsEl.append(b);
       return { ...m, el: b };
     });
@@ -64,6 +69,7 @@ export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker }
     if (v) setView(v.lat, v.lng, v.z);
   }
   function select(id) { selected = id; render(); }
+  function setPath(points) { path = (points || []).filter(q => Number.isFinite(q.lat) && Number.isFinite(q.lng)); render(); }
 
   // ----- gesty -----
   const pts = new Map();
@@ -124,5 +130,5 @@ export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker }
   ro?.observe(el);
 
   render();
-  return { setView, setMarkers, fit, select, center, zoomAt, get zoom() { return zoom; }, destroy() { ro?.disconnect(); el.innerHTML = ''; } };
+  return { setView, setMarkers, setPath, fit, select, center, zoomAt, get zoom() { return zoom; }, destroy() { ro?.disconnect(); el.innerHTML = ''; } };
 }

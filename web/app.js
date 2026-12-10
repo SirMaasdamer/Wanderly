@@ -2,7 +2,7 @@
 import { createClient } from './vendor/supabase/supabase.mjs';
 import { createMap } from './map.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
-  parseCoords, navLinks, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
+  parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
 
 const CFG = window.APP_CONFIG;
 const APP_URL = location.origin + location.pathname;
@@ -610,14 +610,17 @@ const repaint = () => { const r = route(); if (r.name === 'trip') paintTrip(r); 
 // ----- miejsca -----
 const KINDS = { sight: ['🏛️', 'Atrakcja'], beach: ['🏖️', 'Plaża'], nature: ['⛰️', 'Przyroda'], food: ['🍽️', 'Jedzenie'], stay: ['🛏️', 'Nocleg'], other: ['📍', 'Inne'] };
 const kindIcon = k => (KINDS[k] || KINDS.other)[0];
+const kindName = k => (KINDS[k] || KINDS.other)[1];
 const tripDates = () => {
   const a = parseDate(S.trip.start_date), b = parseDate(S.trip.end_date);
   if (!a || !b || b - a > 60 * 864e5) return [];
   const out = []; for (let d = new Date(a); d <= b; d.setDate(d.getDate() + 1)) out.push(isoDate(d));
   return out;
 };
-const dayLabel = d => { const days = tripDates(), i = days.indexOf(d); const x = parseDate(d);
-  return (i >= 0 ? `Dzień ${i + 1} · ` : '') + (x ? x.toLocaleDateString('pl-PL', { weekday: 'short', day: 'numeric', month: 'short' }) : ''); };
+const dayNo = d => { const i = tripDates().indexOf(d); return i >= 0 ? i + 1 : null; };
+const dayLabel = d => { const n = dayNo(d), x = parseDate(d);
+  return (n ? `Dzień ${n} · ` : '') + (x ? x.toLocaleDateString('pl-PL', { weekday: 'short', day: 'numeric', month: 'short' }) : ''); };
+const placeNav = p => p.url && isGoogleMaps(p.url) ? p.url : p.lat != null ? navLinks(p.lat, p.lng, p.name).google : null;
 async function destCenter() {
   const key = 'dest_' + S.trip.id + '_' + (S.trip.destination || '');
   const cached = LS.get(key); if (cached) return cached;
@@ -626,100 +629,163 @@ async function destCenter() {
   const r = data?.[0]; if (!r) return null;
   const v = { lat: r.lat, lng: r.lng }; LS.set(key, v); return v;
 }
+function placesFiltered() {
+  const day = S.placeDay ?? 'all', kinds = S.placeKinds;
+  return S.places.filter(p => (day === 'all' || (day === 'none' ? !p.day : p.day === day)) && (!kinds?.size || kinds.has(p.kind)));
+}
 function paintPlaces() {
-  const f = S.placeFilter || 'todo';
-  const list = S.places.filter(p => f === 'all' || (f === 'done' ? p.visited : !p.visited));
+  const day = S.placeDay ?? 'all', list = placesFiltered();
+  const days = [...new Set(S.places.map(p => p.day).filter(Boolean))].sort();
+  const counts = Object.fromEntries(Object.keys(KINDS).map(k => [k, S.places.filter(p => p.kind === k).length]));
+  const dchip = (v, l) => `<button data-act="place-day" data-v="${v}" aria-pressed="${day === v}">${l}</button>`;
   const groups = new Map();
   for (const p of list) { const k = p.day || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
-  const keys = [...groups.keys()].sort((a, b) => (a || '9').localeCompare(b || '9'));
-  const seg = (v, l) => `<button data-act="place-filter" data-v="${v}" aria-pressed="${f === v}">${l}</button>`;
-  const row = p => `<button class="row-item place-row" data-act="place" data-id="${p.id}">
-      <span class="kind">${kindIcon(p.kind)}</span>
-      <span class="mid"><b>${esc(p.name)}</b><span>${esc(p.address ? p.address.split(',').slice(0, 2).join(',') : p.lat == null ? 'Bez miejsca na mapie' : (KINDS[p.kind] || KINDS.other)[1])}</span></span>
-      ${p.visited ? '<em class="badge ok">✓</em>' : ''}</button>`;
+  const keys = [...groups.keys()].sort((x, y) => (x || '9').localeCompare(y || '9'));
+  const row = (p, i) => `<div class="place-row ${p.visited ? 'done' : ''}">
+      <button class="kind-dot" data-kind="${p.kind}" data-act="place-focus" data-id="${p.id}" aria-label="Pokaż na mapie">${kindIcon(p.kind)}${day !== 'all' && day !== 'none' ? `<i>${i + 1}</i>` : ''}</button>
+      <button class="mid" data-act="place" data-id="${p.id}"><b>${esc(p.name)}</b><span>${esc([kindName(p.kind), p.note].filter(Boolean).join(' · '))}</span></button>
+      <button class="tick" data-act="place-visited" data-id="${p.id}" role="checkbox" aria-checked="${p.visited}" aria-label="Zaliczone: ${esc(p.name)}"></button></div>`;
   $('#view').innerHTML = `
-    <div class="vh"><h1>Miejsca</h1><div class="sub">${S.places.length} ${plural(S.places.length, 'miejsce', 'miejsca', 'miejsc')} · ${S.places.filter(p => p.visited).length} zaliczone</div></div>
-    <div class="map-box" id="map"></div>
-    <div class="seg three" role="group">${seg('todo', 'Do zobaczenia')}${seg('done', 'Zaliczone')}${seg('all', 'Wszystkie')}</div>
+    <div class="vh"><h1>Miejsca</h1><div class="sub">${esc(S.trip.destination || S.trip.name)} · ${S.places.length} ${plural(S.places.length, 'miejsce', 'miejsca', 'miejsc')}, ${S.places.filter(p => p.visited).length} zaliczone</div></div>
+    <div class="tripmap">
+      <div id="map"></div>
+      ${S.places.length ? `<div class="day-chips">${dchip('all', 'Cały wyjazd')}${days.map(d => dchip(d, dayNo(d) ? `Dzień ${dayNo(d)}` : shortDate(d))).join('')}${S.places.some(p => !p.day) ? dchip('none', 'Bez dnia') : ''}</div>` : ''}
+      <div class="pin-card" id="pin-card" hidden></div>
+    </div>
+    ${S.places.length ? `<div class="legend">${Object.entries(KINDS).filter(([k]) => counts[k]).map(([k, [i, n]]) =>
+      `<button class="leg" data-kind="${k}" data-act="place-kind" data-k="${k}" aria-pressed="${!S.placeKinds?.size || S.placeKinds.has(k)}">${i} ${n} <small>${counts[k]}</small></button>`).join('')}</div>` : ''}
     ${list.length ? keys.map(k => `<div class="section-title">${k ? esc(dayLabel(k)) : 'Bez dnia'} <span>${groups.get(k).length}</span></div>
       <div class="card list-card">${groups.get(k).map(row).join('')}</div>`).join('')
-      : `<div class="empty card"><b>${f === 'done' ? 'Nic jeszcze nie zaliczone' : 'Dodaj pierwsze miejsce'}</b>Wyszukaj atrakcję po nazwie, wklej link z Map Google albo wskaż punkt na mapie.</div>`}
+      : `<div class="empty card"><b>Wasze miejsca na mapie</b>W Mapach Google stuknij „Udostępnij”, skopiuj link i wklej go tutaj przyciskiem „+ Miejsce”. Nazwa i pinezka ustawią się same.</div>`}
     <button class="fab" data-act="place-new">+ Miejsce</button>`;
   if (S.map) S.map.destroy();
   const v = S.mapView;
-  S.map = createMap($('#map'), { ...(v || { lat: 35.3, lng: 24.5, z: 5 }),
-    onMarker: id => openPlace(id), onTap: () => {} });
-  S.map.setMarkers(list.map(p => ({ id: p.id, lat: p.lat, lng: p.lng, label: kindIcon(p.kind), title: p.name, muted: p.visited })));
+  S.map = createMap($('#map'), { ...(v || { lat: 35.3, lng: 24.5, z: 5 }), onMarker: id => pinCard(id), onTap: () => pinCard(null) });
+  const ordered = day !== 'all' && day !== 'none';
+  S.map.setMarkers(list.map((p, i) => ({ id: p.id, lat: p.lat, lng: p.lng, kind: p.kind, label: kindIcon(p.kind), title: p.name, muted: p.visited, badge: ordered ? i + 1 : null })));
+  S.map.setPath(ordered ? list : []);
   if (!v) {
-    if (list.some(p => p.lat != null)) S.map.fit();
+    if (list.some(p => p.lat != null)) S.map.fit(56);
     else destCenter().then(c => { if (c && S.map && !S.mapView) S.map.setView(c.lat, c.lng, 9); }).catch(() => {});
   }
   const keep = () => { if (S.map) { const c = S.map.center(); S.mapView = { lat: c.lat, lng: c.lng, z: S.map.zoom }; } };
   $('#map').addEventListener('pointerup', () => setTimeout(keep, 50));
   $('#map').addEventListener('wheel', () => setTimeout(keep, 50));
 }
+function pinCard(id) {
+  const box = $('#pin-card'); if (!box) return;
+  S.map?.select(id);
+  const p = id && S.places.find(x => x.id === id);
+  if (!p) { box.hidden = true; return; }
+  const nav = placeNav(p);
+  box.hidden = false;
+  box.innerHTML = `<span class="kind-dot big" data-kind="${p.kind}">${kindIcon(p.kind)}</span>
+    <div class="pc-mid"><b>${esc(p.name)}</b><span>${esc([kindName(p.kind), p.day ? dayLabel(p.day) : '', p.visited ? 'zaliczone ✓' : ''].filter(Boolean).join(' · '))}</span></div>
+    <div class="pc-act">${nav ? `<a class="btn small" href="${esc(nav)}" target="_blank" rel="noopener">Nawiguj</a>` : ''}<button class="btn small ghost" data-act="place" data-id="${p.id}">Więcej</button></div>`;
+}
 function openPlace(id) {
   const p = S.places.find(x => x.id === id); if (!p) return;
-  S.map?.select(id);
-  const nav = p.lat != null ? navLinks(p.lat, p.lng, p.name) : null;
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
-  sheet(`<div class="place-h"><span class="kind big">${kindIcon(p.kind)}</span><div><h2>${esc(p.name)}</h2>
-      <div class="sub">${esc((KINDS[p.kind] || KINDS.other)[1])}${p.day ? ' · ' + esc(dayLabel(p.day)) : ''}</div></div></div>
+  const nav = placeNav(p), apple = p.lat != null ? navLinks(p.lat, p.lng, p.name).apple : null;
+  sheet(`<div class="place-h"><span class="kind-dot big" data-kind="${p.kind}">${kindIcon(p.kind)}</span><div><h2>${esc(p.name)}</h2>
+      <div class="sub">${esc(kindName(p.kind))}${p.day ? ' · ' + esc(dayLabel(p.day)) : ''}</div></div></div>
     ${p.address ? `<p class="sub">${esc(p.address)}</p>` : ''}
     ${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}
-    ${p.url ? `<p><a class="link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Otwórz link ↗</a></p>` : ''}
+    ${p.url && !isGoogleMaps(p.url) ? `<p><a class="link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Otwórz link ↗</a></p>` : ''}
     <div class="form">
-      ${nav ? `<a class="btn" href="${esc(ios ? nav.apple : nav.google)}" target="_blank" rel="noopener">Nawiguj w ${ios ? 'Mapach Apple' : 'Mapach Google'}</a>
-        <a class="btn ghost" href="${esc(ios ? nav.google : nav.apple)}" target="_blank" rel="noopener">Otwórz w ${ios ? 'Mapach Google' : 'Mapach Apple'}</a>` : '<p class="sub">To miejsce nie ma jeszcze punktu na mapie. Edytuj je, żeby go dodać.</p>'}
-      <button class="btn ghost" data-act="place-visited" data-id="${p.id}">${p.visited ? 'Cofnij „zaliczone”' : '✓ Zaliczone'}</button>
+      ${nav ? `<a class="btn" href="${esc(nav)}" target="_blank" rel="noopener">Otwórz w Mapach Google</a>` : '<p class="sub">To miejsce nie ma jeszcze pinezki. Edytuj je i wklej link z Map Google.</p>'}
+      ${apple ? `<a class="btn ghost" href="${esc(apple)}" target="_blank" rel="noopener">Otwórz w Mapach Apple</a>` : ''}
+      <button class="btn ghost" data-act="place-visited" data-id="${p.id}" data-close="1">${p.visited ? 'Cofnij „zaliczone”' : '✓ Zaliczone'}</button>
       <div class="row2"><button class="btn ghost" data-act="place-edit" data-id="${p.id}">Edytuj</button>
         <button class="btn danger" data-act="place-delete" data-id="${p.id}">Usuń</button></div>
     </div>`);
 }
-function openPlaceForm(id) {
+function openPlaceForm(id, preset = {}) {
   const p = id ? S.places.find(x => x.id === id) : null;
-  const days = tripDates();
+  const days = tripDates(), selDay = p?.day || preset.day || '';
   sheet(`<h2>${p ? 'Edytuj miejsce' : 'Nowe miejsce'}</h2>
   <form class="form" data-form="place" data-id="${p?.id || ''}">
-    <div class="search-row"><input class="i" name="q" placeholder="Szukaj, np. Knossos albo plaża Balos" autocomplete="off" enterkeyhint="search">
-      <button class="btn small" type="button" data-act="place-search">Szukaj</button></div>
-    <div class="results" data-results></div>
+    <label class="f">Link z Map Google<textarea class="i" name="link" rows="2" placeholder="Wklej link z „Udostępnij” w Mapach Google" autocomplete="off">${esc(p?.url && isGoogleMaps(p.url) ? p.url : '')}</textarea></label>
+    <div class="sub" data-pick-note>${p?.lat != null ? 'Pinezka ustawiona. Możesz ją przesunąć, stukając w mapę.' : 'Nazwa i pinezka ustawią się same. Możesz też stuknąć w mapę.'}</div>
     <div class="map-box small" id="pickmap"></div>
-    <p class="sub" data-pick-note>${p?.lat != null ? 'Punkt ustawiony. Stuknij mapę, żeby go przesunąć.' : 'Stuknij mapę, żeby wskazać miejsce, albo wklej link z Map Google w pole wyszukiwania.'}</p>
     <input type="hidden" name="lat" value="${p?.lat ?? ''}"><input type="hidden" name="lng" value="${p?.lng ?? ''}">
     <input type="hidden" name="address" value="${esc(p?.address || '')}">
-    <label class="f">Nazwa<input class="i" name="name" maxlength="120" required value="${esc(p?.name || '')}"></label>
-    <div class="row2">
-      <label class="f">Rodzaj<select class="i" name="kind">${Object.entries(KINDS).map(([k, [i, l]]) => `<option value="${k}" ${k === (p?.kind || 'sight') ? 'selected' : ''}>${i} ${l}</option>`).join('')}</select></label>
-      <label class="f">Dzień${days.length ? `<select class="i" name="day"><option value="">Bez dnia</option>${days.map((d, i) => `<option value="${d}" ${p?.day === d ? 'selected' : ''}>Dzień ${i + 1} (${shortDate(d)})</option>`).join('')}</select>`
-        : `<input class="i" name="day" type="date" value="${esc(p?.day || '')}">`}</label></div>
-    <label class="f">Link (strona, Mapy Google, bilety)<input class="i" name="url" type="url" inputmode="url" value="${esc(p?.url || '')}" placeholder="https://…"></label>
+    <label class="f">Nazwa<input class="i" name="name" maxlength="120" required value="${esc(p?.name || '')}" placeholder="np. Pałac w Knossos"></label>
+    <div class="kind-pick" role="radiogroup" aria-label="Rodzaj">${Object.entries(KINDS).map(([k, [i, l]]) =>
+      `<label data-kind="${k}"><input type="radio" name="kind" value="${k}" ${k === (p?.kind || 'sight') ? 'checked' : ''}><span>${i}</span>${l}</label>`).join('')}</div>
+    <label class="f">Dzień${days.length ? `<select class="i" name="day"><option value="">Bez dnia</option>${days.map((d, i) => `<option value="${d}" ${selDay === d ? 'selected' : ''}>Dzień ${i + 1} (${shortDate(d)})</option>`).join('')}</select>`
+      : `<input class="i" name="day" type="date" value="${esc(selDay)}">`}</label>
     <label class="f">Notatka<input class="i" name="note" maxlength="1000" value="${esc(p?.note || '')}" placeholder="np. bilety online, wejście do 17:00"></label>
+    <label class="f">Inny link (strona, bilety)<input class="i" name="url2" type="url" inputmode="url" value="${esc(p?.url && !isGoogleMaps(p.url) ? p.url : '')}" placeholder="https://…"></label>
+    <details class="alt"><summary>Nie masz linku? Szukaj po nazwie</summary>
+      <div class="search-row"><input class="i" name="q" placeholder="np. Knossos albo Balos" autocomplete="off" enterkeyhint="search">
+        <button class="btn small" type="button" data-act="place-search">Szukaj</button></div>
+      <div class="results" data-results></div></details>
     <div class="err" data-err role="alert"></div>
     <button class="btn" type="submit">Zapisz</button>
   </form>`);
   const f = document.querySelector('form[data-form=place]');
   const start = p?.lat != null ? { lat: p.lat, lng: p.lng, z: 13 } : S.mapView || { lat: 35.3, lng: 24.5, z: 5 };
-  const pm = createMap(document.getElementById('pickmap'), { ...start, onTap: ll => setPick(f, pm, ll.lat, ll.lng, null, 'Punkt ustawiony. Możesz go przesunąć, stukając w inne miejsce.') });
+  const pm = createMap(document.getElementById('pickmap'), { ...start, onTap: ll => setPick(f, ll.lat, ll.lng, null, 'Pinezka ustawiona. Możesz ją przesunąć, stukając w inne miejsce.') });
   f._map = pm;
-  if (p?.lat != null) pm.setMarkers([{ id: 'x', lat: p.lat, lng: p.lng, label: kindIcon(p.kind) }]);
+  if (p?.lat != null) pm.setMarkers([{ id: 'x', lat: p.lat, lng: p.lng, kind: p.kind, label: kindIcon(p.kind) }]);
   else if (!S.mapView) destCenter().then(c => { if (c && !f.lat.value) pm.setView(c.lat, c.lng, 9); }).catch(() => {});
 }
-function setPick(f, pm, lat, lng, address, note) {
+function setPick(f, lat, lng, address, note) {
   f.lat.value = lat; f.lng.value = lng; if (address != null) f.address.value = address;
-  pm.setMarkers([{ id: 'x', lat, lng, label: kindIcon(f.kind.value) }]);
+  const k = f.querySelector('[name=kind]:checked')?.value || 'sight';
+  f._map.setMarkers([{ id: 'x', lat, lng, kind: k, label: kindIcon(k) }]);
   if (note) f.querySelector('[data-pick-note]').textContent = note;
 }
+// Link z Map Google: współrzędne wprost z adresu albo po rozwinięciu krótkiego linku w bazie; w ostateczności nazwa → wyszukiwanie
+let linkSeq = 0;
+async function placeFromLink(f) {
+  const text = f.link.value, url = extractUrl(text), note = f.querySelector('[data-pick-note]');
+  const direct = parseCoords(text);
+  if (!url) { if (direct) { setPick(f, direct.lat, direct.lng, null, 'Pinezka ustawiona ze współrzędnych.'); f._map.setView(direct.lat, direct.lng, 14); } return; }
+  if (!isGoogleMaps(url)) { note.textContent = 'To nie wygląda na link z Map Google. Wklej go w pole „Inny link” albo stuknij w mapę.'; return; }
+  const seq = ++linkSeq;
+  const nameHint = sharedTitle(text);
+  let urls = [url], at = parseCoords(url);
+  if (!at) {
+    note.textContent = 'Sprawdzam link…';
+    const { data, error } = await sb.rpc('resolve_maps_link', { p_url: url });
+    if (seq !== linkSeq || !f.isConnected) return;
+    if (error) { note.textContent = authError(error); return; }
+    urls = data || urls;
+    for (const u of urls) { at = parseCoords(u); if (at) break; }
+  }
+  const name = nameHint || mapsName(urls);
+  if (!at && name) {
+    note.textContent = 'Szukam miejsca…';
+    const c = f._map.center();
+    const { data } = await sb.rpc('geocode', { p_query: name, p_lat: c.lat, p_lng: c.lng });
+    if (seq !== linkSeq || !f.isConnected) return;
+    if (data?.[0]) { at = { lat: data[0].lat, lng: data[0].lng }; f.address.value = data[0].address || ''; }
+  }
+  if (name && !f.name.value.trim()) {
+    f.name.value = name;
+    const g = guessKind(name), r = f.querySelector(`[name=kind][value=${g}]`); if (r) r.checked = true;
+  }
+  if (at) { setPick(f, at.lat, at.lng, null, `Gotowe: ${name || 'pinezka ustawiona'}. Sprawdź nazwę i rodzaj.`); f._map.setView(at.lat, at.lng, 14); }
+  else note.textContent = 'Nie udało się odczytać położenia z linku. Stuknij w mapę, żeby postawić pinezkę.';
+}
+let linkTimer;
+document.addEventListener('input', ev => {
+  const f = ev.target.closest('form[data-form=place]'); if (!f) return;
+  if (ev.target.name === 'link') { clearTimeout(linkTimer); linkTimer = setTimeout(() => placeFromLink(f), 400); }
+});
+document.addEventListener('change', ev => {
+  const f = ev.target.closest('form[data-form=place]');
+  if (f && ev.target.name === 'kind' && f.lat.value) setPick(f, Number(f.lat.value), Number(f.lng.value));
+});
 async function placeSearch(f) {
   const q = f.q.value.trim(), box = f.querySelector('[data-results]');
   if (!q) return;
-  const coords = parseCoords(q);
-  if (coords) { setPick(f, f._map, coords.lat, coords.lng, null, 'Punkt z linku ustawiony.'); f._map.setView(coords.lat, coords.lng, 14); box.innerHTML = ''; return; }
   box.innerHTML = '<p class="sub">Szukam…</p>';
   const c = f._map.center();
   const { data, error } = await sb.rpc('geocode', { p_query: q, p_lat: c.lat, p_lng: c.lng });
   if (error) { box.innerHTML = `<p class="err">${esc(authError(error))}</p>`; return; }
-  if (!data?.length) { box.innerHTML = '<p class="sub">Nic nie znaleziono. Spróbuj nazwy po angielsku albo lokalnej, albo wskaż miejsce na mapie.</p>'; return; }
+  if (!data?.length) { box.innerHTML = '<p class="sub">Nic nie znaleziono. Spróbuj nazwy po angielsku albo wskaż miejsce na mapie.</p>'; return; }
   f._results = data;
   box.innerHTML = data.map((r, i) => `<button type="button" class="result" data-act="place-pick" data-i="${i}"><b>${esc(r.name)}</b><span>${esc(r.address)}</span></button>`).join('');
 }
@@ -828,23 +894,37 @@ const actions = {
   'feedback': () => openFeedback(),
   'feedback-admin': () => openFeedbackAdmin(),
   'fb-filter': el => paintFeedbackAdmin(el.dataset.k),
-  'place-filter': el => { S.placeFilter = el.dataset.v; paintPlaces(); },
+  'place-day': el => { S.placeDay = el.dataset.v; S.mapView = null; paintPlaces(); },
+  'place-kind': el => {
+    const k = el.dataset.k, all = Object.keys(KINDS);
+    let set = S.placeKinds?.size ? new Set(S.placeKinds) : new Set(all);
+    if (set.size === all.length) set = new Set([k]); else if (set.has(k)) set.delete(k); else set.add(k);
+    S.placeKinds = set.size && set.size < all.length ? set : null; S.mapView = null; paintPlaces();
+  },
+  'place-focus': el => {
+    const p = S.places.find(x => x.id === el.dataset.id); if (!p) return;
+    if (p.lat == null) return openPlace(p.id);
+    S.map?.setView(p.lat, p.lng, Math.max(S.map.zoom, 13)); pinCard(p.id);
+    $('.tripmap')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
   'place': el => openPlace(el.dataset.id),
   'place-new': () => openPlaceForm(null),
   'place-edit': el => openPlaceForm(el.dataset.id),
   'place-search': el => placeSearch(el.closest('form')),
   'place-pick': el => {
     const f = el.closest('form'), r = f._results?.[Number(el.dataset.i)]; if (!r) return;
-    setPick(f, f._map, r.lat, r.lng, r.address, 'Punkt z wyszukiwania ustawiony.');
+    setPick(f, r.lat, r.lng, r.address, 'Pinezka z wyszukiwania ustawiona.');
     f._map.setView(r.lat, r.lng, 14);
-    if (!f.name.value.trim()) f.name.value = r.name;
+    if (!f.name.value.trim()) { f.name.value = r.name; const g = f.querySelector(`[name=kind][value=${guessKind(r.name)}]`); if (g) g.checked = true; }
     f.querySelector('[data-results]').innerHTML = '';
   },
   'place-visited': async el => {
     const p = S.places.find(x => x.id === el.dataset.id); if (!p) return;
     const { error } = await sb.from('places').update({ visited: !p.visited }).eq('id', p.id);
     if (error) return toast(authError(error));
-    p.visited = !p.visited; S.dirty = false; closeSheet(); repaint(); toast(p.visited ? 'Zaliczone!' : 'Cofnięto');
+    p.visited = !p.visited;
+    if (el.dataset.close) { S.dirty = false; closeSheet(); toast(p.visited ? 'Zaliczone!' : 'Cofnięto'); }
+    repaint();
   },
   'place-delete': async el => {
     if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno?'; return; }
@@ -974,11 +1054,11 @@ const forms = {
     const d = new FormData(f), err = f.querySelector('[data-err]');
     const name = String(d.get('name') || '').trim();
     if (!name) { err.textContent = 'Podaj nazwę miejsca.'; return busy(btn, false); }
-    let url = String(d.get('url') || '').trim();
+    let url = extractUrl(d.get('link')) || String(d.get('url2') || '').trim();
     if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
     let lat = d.get('lat') ? Number(d.get('lat')) : null, lng = d.get('lng') ? Number(d.get('lng')) : null;
     if (lat == null && url) { const c = parseCoords(url); if (c) ({ lat, lng } = c); }
-    const row = { name, kind: d.get('kind'), lat, lng, address: d.get('address') || null, url: url || null,
+    const row = { name, kind: d.get('kind') || 'sight', lat, lng, address: d.get('address') || null, url: url || null,
       note: String(d.get('note') || '').trim() || null, day: d.get('day') || null };
     const q = f.dataset.id ? sb.from('places').update(row).eq('id', f.dataset.id) : sb.from('places').insert({ ...row, trip_id: S.trip.id });
     const { error } = await q;

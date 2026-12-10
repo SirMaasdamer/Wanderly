@@ -129,4 +129,24 @@ t('parseCoords', () => {
 });
 t('distanceKm', () => { assert.ok(Math.abs(L.distanceKm({ lat: 52.23, lng: 21.01 }, { lat: 50.06, lng: 19.94 }) - 252) < 5); });
 
+
+t('google maps links', () => {
+  assert.equal(L.extractUrl('Pałac w Knossos\nhttps://maps.app.goo.gl/AbC123xyz'), 'https://maps.app.goo.gl/AbC123xyz');
+  assert.equal(L.sharedTitle('Pałac w Knossos\nhttps://maps.app.goo.gl/AbC123xyz'), 'Pałac w Knossos');
+  assert.equal(L.sharedTitle('https://maps.app.goo.gl/AbC'), null);
+  assert.ok(L.isGoogleMaps('https://maps.app.goo.gl/AbC123xyz'));
+  assert.ok(L.isGoogleMaps('https://www.google.com/maps/place/X/@1,2,3z'));
+  assert.ok(!L.isGoogleMaps('https://maps.app.goo.gl.evil.com/x'));
+  assert.equal(L.mapsName(['https://maps.app.goo.gl/x', 'https://www.google.com/maps/place/Elafonisi+Beach/@35.27,23.54,15z']), 'Elafonisi Beach');
+  assert.equal(L.mapsName('https://www.google.com/maps?q=Knossos+Palace&ucbcb=1'), 'Knossos Palace');
+  assert.equal(L.mapsName('https://www.google.com/maps?q=35.3,25.16'), null);
+});
+t('guessKind', () => {
+  assert.equal(L.guessKind('Elafonisi Beach'), 'beach');
+  assert.equal(L.guessKind('Tawerna Manousakis'), 'food');
+  assert.equal(L.guessKind('Wąwóz Samaria'), 'nature');
+  assert.equal(L.guessKind('Hotel Kriti'), 'stay');
+  assert.equal(L.guessKind('Pałac w Knossos'), 'sight');
+});
+
 console.log(`logic: ${n} testów OK`);

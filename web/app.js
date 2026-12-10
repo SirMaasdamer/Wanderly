@@ -1,7 +1,8 @@
 // Wanderly: aplikacja (PWA). Widoki są renderowane jako HTML z ucieczką tekstu (esc), zdarzenia przez data-act.
 import { createClient } from './vendor/supabase/supabase.mjs';
+import { createMap } from './map.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
-  parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
+  parseCoords, navLinks, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
 
 const CFG = window.APP_CONFIG;
 const APP_URL = location.origin + location.pathname;
@@ -21,7 +22,7 @@ const sb = createClient(CFG.url, CFG.key, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit', storageKey: 'wly-auth' },
 });
 
-const S = { session: null, profile: null, trips: null, trip: null, members: [], cats: [], expenses: [], settlements: [], items: [],
+const S = { session: null, profile: null, trips: null, trip: null, members: [], cats: [], expenses: [], settlements: [], items: [], places: [], map: null, mapView: null,
   authMode: 'login', authMsg: null, channel: null, channelTrip: null, dirty: false, costFilter: 'all', listKind: 'pack' };
 const $ = sel => document.querySelector(sel);
 const me = () => S.session?.user?.id;
@@ -34,6 +35,7 @@ const I = {
   home: '<svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/></svg>',
   wallet: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.2"/></svg>',
   list: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
+  pin: '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>',
   people: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2c2.9.3 5 2.7 5 5.8"/></svg>',
 };
 
@@ -46,7 +48,7 @@ function toast(msg, ms = 2600) {
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 function route() {
   const h = decodeURIComponent(location.hash.replace(/^#/, ''));
-  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|ekipa))?$/.exec(h);
+  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|miejsca|ekipa))?$/.exec(h);
   if (m) return { name: 'trip', id: m[1], tab: m[2] || 'pulpit' };
   if (['nowy', 'konto', 'zaproszenie', 'nowe-haslo'].includes(h)) return { name: h };
   return { name: 'home' };
@@ -57,7 +59,7 @@ function setTabs(tripId, current) {
   if (!tripId) { nav.hidden = true; return; }
   nav.hidden = false;
   const t = (key, label, icon) => `<button class="tab" data-act="go" data-to="#w/${tripId}${key === 'pulpit' ? '' : '/' + key}" ${current === key ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
-  $('#tabs-in').innerHTML = t('pulpit', 'Pulpit', I.home) + t('koszty', 'Koszty', I.wallet) + t('listy', 'Listy', I.list) + t('ekipa', 'Ekipa', I.people);
+  $('#tabs-in').innerHTML = t('pulpit', 'Pulpit', I.home) + t('koszty', 'Koszty', I.wallet) + t('listy', 'Listy', I.list) + t('miejsca', 'Miejsca', I.pin) + t('ekipa', 'Ekipa', I.people);
 }
 const brandTop = () => `<div class="brand"><i aria-hidden="true"></i>Wanderly</div>
   ${S.profile ? `<button class="avatar" data-act="go" data-to="#konto" aria-label="Twoje konto">${esc(initials(S.profile.display_name))}</button>` : ''}`;
@@ -82,22 +84,23 @@ async function loadTrips() {
   S.trips = data; LS.set('trips', data);
 }
 async function loadTrip(id) {
-  const [t, m, c, e, st, li] = await Promise.all([
+  const [t, m, c, e, st, li, pl] = await Promise.all([
     sb.from('trips').select('*').eq('id', id).maybeSingle(),
     sb.from('trip_members').select('id, user_id, display_name, role, created_at').eq('trip_id', id).order('created_at'),
     sb.from('categories').select('id, name, icon, position').eq('trip_id', id).order('position'),
     sb.from('expenses').select('*, expense_shares(member_id, amount_pln)').eq('trip_id', id).order('spent_on', { ascending: false, nullsFirst: true }).order('created_at', { ascending: false }),
     sb.from('settlements').select('*').eq('trip_id', id).order('created_at'),
     sb.from('list_items').select('*').eq('trip_id', id).order('position').order('created_at'),
+    sb.from('places').select('*').eq('trip_id', id).order('day', { nullsFirst: false }).order('created_at'),
   ]);
-  const err = [t, m, c, e, st, li].find(x => x.error)?.error;
+  const err = [t, m, c, e, st, li, pl].find(x => x.error)?.error;
   if (err) {
     const cached = LS.get('trip_' + id);
     if (!navigator.onLine && cached) { Object.assign(S, cached); return; }
     throw err;
   }
-  S.trip = t.data; S.members = m.data || []; S.cats = c.data || []; S.expenses = e.data || []; S.settlements = st.data || []; S.items = li.data || [];
-  if (S.trip) LS.set('trip_' + id, { trip: S.trip, members: S.members, cats: S.cats, expenses: S.expenses, settlements: S.settlements, items: S.items });
+  S.trip = t.data; S.members = m.data || []; S.cats = c.data || []; S.expenses = e.data || []; S.settlements = st.data || []; S.items = li.data || []; S.places = pl.data || [];
+  if (S.trip) LS.set('trip_' + id, { trip: S.trip, members: S.members, cats: S.cats, expenses: S.expenses, settlements: S.settlements, items: S.items, places: S.places });
   watchTrip(id);
 }
 // Zmiany na żywo: gdy ktoś z ekipy coś zmieni, odświeżamy widok (chyba że właśnie coś wpisujesz).
@@ -112,6 +115,7 @@ function watchTrip(id) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'expense_shares' }, onRemote)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'settlements', filter: `trip_id=eq.${id}` }, onRemote)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'list_items', filter: `trip_id=eq.${id}` }, onRemote)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'places', filter: `trip_id=eq.${id}` }, onRemote)
     .subscribe();
 }
 let remoteTimer;
@@ -207,6 +211,7 @@ function paintHome() {
     ${trips.length ? `<div class="list">${active.map(card).join('')}</div>
       ${past.length ? `<div class="section-title">Minione</div><div class="list">${past.map(card).join('')}</div>` : ''}`
     : `<div class="empty card"><b>Pierwszy wyjazd?</b>Załóż go i zaproś ekipę. Wszyscy zobaczą ten sam budżet, wydatki i listy.</div>`}
+    <div class="home-links"><button class="link" data-act="recommend">Poleć Wanderly znajomym</button><span>·</span><button class="link" data-act="feedback">Zgłoś błąd lub pomysł${fbUnseen() ? ' •' : ''}</button></div>
     <button class="fab solo" data-act="go" data-to="#nowy">+ Nowy wyjazd</button>`;
 }
 
@@ -237,7 +242,7 @@ function viewNewTrip() {
 }
 
 async function viewTrip(r) {
-  if (S.trip?.id !== r.id) { $('#view').innerHTML = '<div class="empty">Wczytuję…</div>'; await loadTrip(r.id); }
+  if (S.trip?.id !== r.id) { $('#view').innerHTML = '<div class="empty">Wczytuję…</div>'; S.mapView = null; await loadTrip(r.id); }
   else loadTrip(r.id).then(() => { const n = route(); if (n.name === 'trip' && n.id === r.id && !$('#layer').innerHTML) paintTrip(n); }).catch(() => {});
   if (!S.trip) {
     setTabs(null); setTop(backTop('#', 'Wyjazdy'));
@@ -247,12 +252,14 @@ async function viewTrip(r) {
   paintTrip(r);
 }
 function paintTrip(r) {
+  if (S.map && r.tab !== 'miejsca') { S.map.destroy(); S.map = null; }
   setTabs(r.id, r.tab);
   setTop(backTop('#', 'Wyjazdy', `<button class="avatar" data-act="go" data-to="#konto" aria-label="Twoje konto">${esc(initials(S.profile.display_name))}</button>`));
   if (r.tab === 'pulpit') return paintDashboard();
   if (r.tab === 'ekipa') return paintCrew();
   if (r.tab === 'koszty') return paintCosts();
   if (r.tab === 'listy') return paintLists();
+  if (r.tab === 'miejsca') return paintPlaces();
 }
 // ----- pomocnicze do kosztów -----
 const CAT_ICON = { car: '🚗', bed: '🛏️', food: '🍽️', ticket: '🎟️', dots: '•' };
@@ -430,6 +437,9 @@ function viewAccount() {
     </form>
     <div class="card"><div class="sub" style="font-weight:700;margin-bottom:8px">Wygląd</div>
       <div class="seg" style="grid-template-columns:repeat(3,1fr)">${opt('auto', 'Jak telefon')}${opt('light', 'Jasny')}${opt('dark', 'Ciemny')}</div></div>
+    <button class="btn ghost" data-act="feedback">Zgłoś błąd lub pomysł${fbUnseen() ? ' <span class="dot-new">nowa odpowiedź</span>' : ''}</button>
+    ${S.admin ? '<button class="btn ghost" data-act="feedback-admin">Zgłoszenia użytkowników</button>' : ''}
+    <button class="btn ghost" data-act="recommend">Poleć Wanderly znajomym</button>
     <button class="btn ghost" data-act="tour" data-n="0">Jak działa Wanderly</button>
     <button class="btn danger" data-act="logout">Wyloguj się</button>`;
 }
@@ -597,6 +607,185 @@ function openItem(id) {
 }
 const repaint = () => { const r = route(); if (r.name === 'trip') paintTrip(r); };
 
+// ----- miejsca -----
+const KINDS = { sight: ['🏛️', 'Atrakcja'], beach: ['🏖️', 'Plaża'], nature: ['⛰️', 'Przyroda'], food: ['🍽️', 'Jedzenie'], stay: ['🛏️', 'Nocleg'], other: ['📍', 'Inne'] };
+const kindIcon = k => (KINDS[k] || KINDS.other)[0];
+const tripDates = () => {
+  const a = parseDate(S.trip.start_date), b = parseDate(S.trip.end_date);
+  if (!a || !b || b - a > 60 * 864e5) return [];
+  const out = []; for (let d = new Date(a); d <= b; d.setDate(d.getDate() + 1)) out.push(isoDate(d));
+  return out;
+};
+const dayLabel = d => { const days = tripDates(), i = days.indexOf(d); const x = parseDate(d);
+  return (i >= 0 ? `Dzień ${i + 1} · ` : '') + (x ? x.toLocaleDateString('pl-PL', { weekday: 'short', day: 'numeric', month: 'short' }) : ''); };
+async function destCenter() {
+  const key = 'dest_' + S.trip.id + '_' + (S.trip.destination || '');
+  const cached = LS.get(key); if (cached) return cached;
+  if (!S.trip.destination) return null;
+  const { data } = await sb.rpc('geocode', { p_query: S.trip.destination });
+  const r = data?.[0]; if (!r) return null;
+  const v = { lat: r.lat, lng: r.lng }; LS.set(key, v); return v;
+}
+function paintPlaces() {
+  const f = S.placeFilter || 'todo';
+  const list = S.places.filter(p => f === 'all' || (f === 'done' ? p.visited : !p.visited));
+  const groups = new Map();
+  for (const p of list) { const k = p.day || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
+  const keys = [...groups.keys()].sort((a, b) => (a || '9').localeCompare(b || '9'));
+  const seg = (v, l) => `<button data-act="place-filter" data-v="${v}" aria-pressed="${f === v}">${l}</button>`;
+  const row = p => `<button class="row-item place-row" data-act="place" data-id="${p.id}">
+      <span class="kind">${kindIcon(p.kind)}</span>
+      <span class="mid"><b>${esc(p.name)}</b><span>${esc(p.address ? p.address.split(',').slice(0, 2).join(',') : p.lat == null ? 'Bez miejsca na mapie' : (KINDS[p.kind] || KINDS.other)[1])}</span></span>
+      ${p.visited ? '<em class="badge ok">✓</em>' : ''}</button>`;
+  $('#view').innerHTML = `
+    <div class="vh"><h1>Miejsca</h1><div class="sub">${S.places.length} ${plural(S.places.length, 'miejsce', 'miejsca', 'miejsc')} · ${S.places.filter(p => p.visited).length} zaliczone</div></div>
+    <div class="map-box" id="map"></div>
+    <div class="seg three" role="group">${seg('todo', 'Do zobaczenia')}${seg('done', 'Zaliczone')}${seg('all', 'Wszystkie')}</div>
+    ${list.length ? keys.map(k => `<div class="section-title">${k ? esc(dayLabel(k)) : 'Bez dnia'} <span>${groups.get(k).length}</span></div>
+      <div class="card list-card">${groups.get(k).map(row).join('')}</div>`).join('')
+      : `<div class="empty card"><b>${f === 'done' ? 'Nic jeszcze nie zaliczone' : 'Dodaj pierwsze miejsce'}</b>Wyszukaj atrakcję po nazwie, wklej link z Map Google albo wskaż punkt na mapie.</div>`}
+    <button class="fab" data-act="place-new">+ Miejsce</button>`;
+  if (S.map) S.map.destroy();
+  const v = S.mapView;
+  S.map = createMap($('#map'), { ...(v || { lat: 35.3, lng: 24.5, z: 5 }),
+    onMarker: id => openPlace(id), onTap: () => {} });
+  S.map.setMarkers(list.map(p => ({ id: p.id, lat: p.lat, lng: p.lng, label: kindIcon(p.kind), title: p.name, muted: p.visited })));
+  if (!v) {
+    if (list.some(p => p.lat != null)) S.map.fit();
+    else destCenter().then(c => { if (c && S.map && !S.mapView) S.map.setView(c.lat, c.lng, 9); }).catch(() => {});
+  }
+  const keep = () => { if (S.map) { const c = S.map.center(); S.mapView = { lat: c.lat, lng: c.lng, z: S.map.zoom }; } };
+  $('#map').addEventListener('pointerup', () => setTimeout(keep, 50));
+  $('#map').addEventListener('wheel', () => setTimeout(keep, 50));
+}
+function openPlace(id) {
+  const p = S.places.find(x => x.id === id); if (!p) return;
+  S.map?.select(id);
+  const nav = p.lat != null ? navLinks(p.lat, p.lng, p.name) : null;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  sheet(`<div class="place-h"><span class="kind big">${kindIcon(p.kind)}</span><div><h2>${esc(p.name)}</h2>
+      <div class="sub">${esc((KINDS[p.kind] || KINDS.other)[1])}${p.day ? ' · ' + esc(dayLabel(p.day)) : ''}</div></div></div>
+    ${p.address ? `<p class="sub">${esc(p.address)}</p>` : ''}
+    ${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}
+    ${p.url ? `<p><a class="link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Otwórz link ↗</a></p>` : ''}
+    <div class="form">
+      ${nav ? `<a class="btn" href="${esc(ios ? nav.apple : nav.google)}" target="_blank" rel="noopener">Nawiguj w ${ios ? 'Mapach Apple' : 'Mapach Google'}</a>
+        <a class="btn ghost" href="${esc(ios ? nav.google : nav.apple)}" target="_blank" rel="noopener">Otwórz w ${ios ? 'Mapach Google' : 'Mapach Apple'}</a>` : '<p class="sub">To miejsce nie ma jeszcze punktu na mapie. Edytuj je, żeby go dodać.</p>'}
+      <button class="btn ghost" data-act="place-visited" data-id="${p.id}">${p.visited ? 'Cofnij „zaliczone”' : '✓ Zaliczone'}</button>
+      <div class="row2"><button class="btn ghost" data-act="place-edit" data-id="${p.id}">Edytuj</button>
+        <button class="btn danger" data-act="place-delete" data-id="${p.id}">Usuń</button></div>
+    </div>`);
+}
+function openPlaceForm(id) {
+  const p = id ? S.places.find(x => x.id === id) : null;
+  const days = tripDates();
+  sheet(`<h2>${p ? 'Edytuj miejsce' : 'Nowe miejsce'}</h2>
+  <form class="form" data-form="place" data-id="${p?.id || ''}">
+    <div class="search-row"><input class="i" name="q" placeholder="Szukaj, np. Knossos albo plaża Balos" autocomplete="off" enterkeyhint="search">
+      <button class="btn small" type="button" data-act="place-search">Szukaj</button></div>
+    <div class="results" data-results></div>
+    <div class="map-box small" id="pickmap"></div>
+    <p class="sub" data-pick-note>${p?.lat != null ? 'Punkt ustawiony. Stuknij mapę, żeby go przesunąć.' : 'Stuknij mapę, żeby wskazać miejsce, albo wklej link z Map Google w pole wyszukiwania.'}</p>
+    <input type="hidden" name="lat" value="${p?.lat ?? ''}"><input type="hidden" name="lng" value="${p?.lng ?? ''}">
+    <input type="hidden" name="address" value="${esc(p?.address || '')}">
+    <label class="f">Nazwa<input class="i" name="name" maxlength="120" required value="${esc(p?.name || '')}"></label>
+    <div class="row2">
+      <label class="f">Rodzaj<select class="i" name="kind">${Object.entries(KINDS).map(([k, [i, l]]) => `<option value="${k}" ${k === (p?.kind || 'sight') ? 'selected' : ''}>${i} ${l}</option>`).join('')}</select></label>
+      <label class="f">Dzień${days.length ? `<select class="i" name="day"><option value="">Bez dnia</option>${days.map((d, i) => `<option value="${d}" ${p?.day === d ? 'selected' : ''}>Dzień ${i + 1} (${shortDate(d)})</option>`).join('')}</select>`
+        : `<input class="i" name="day" type="date" value="${esc(p?.day || '')}">`}</label></div>
+    <label class="f">Link (strona, Mapy Google, bilety)<input class="i" name="url" type="url" inputmode="url" value="${esc(p?.url || '')}" placeholder="https://…"></label>
+    <label class="f">Notatka<input class="i" name="note" maxlength="1000" value="${esc(p?.note || '')}" placeholder="np. bilety online, wejście do 17:00"></label>
+    <div class="err" data-err role="alert"></div>
+    <button class="btn" type="submit">Zapisz</button>
+  </form>`);
+  const f = document.querySelector('form[data-form=place]');
+  const start = p?.lat != null ? { lat: p.lat, lng: p.lng, z: 13 } : S.mapView || { lat: 35.3, lng: 24.5, z: 5 };
+  const pm = createMap(document.getElementById('pickmap'), { ...start, onTap: ll => setPick(f, pm, ll.lat, ll.lng, null, 'Punkt ustawiony. Możesz go przesunąć, stukając w inne miejsce.') });
+  f._map = pm;
+  if (p?.lat != null) pm.setMarkers([{ id: 'x', lat: p.lat, lng: p.lng, label: kindIcon(p.kind) }]);
+  else if (!S.mapView) destCenter().then(c => { if (c && !f.lat.value) pm.setView(c.lat, c.lng, 9); }).catch(() => {});
+}
+function setPick(f, pm, lat, lng, address, note) {
+  f.lat.value = lat; f.lng.value = lng; if (address != null) f.address.value = address;
+  pm.setMarkers([{ id: 'x', lat, lng, label: kindIcon(f.kind.value) }]);
+  if (note) f.querySelector('[data-pick-note]').textContent = note;
+}
+async function placeSearch(f) {
+  const q = f.q.value.trim(), box = f.querySelector('[data-results]');
+  if (!q) return;
+  const coords = parseCoords(q);
+  if (coords) { setPick(f, f._map, coords.lat, coords.lng, null, 'Punkt z linku ustawiony.'); f._map.setView(coords.lat, coords.lng, 14); box.innerHTML = ''; return; }
+  box.innerHTML = '<p class="sub">Szukam…</p>';
+  const c = f._map.center();
+  const { data, error } = await sb.rpc('geocode', { p_query: q, p_lat: c.lat, p_lng: c.lng });
+  if (error) { box.innerHTML = `<p class="err">${esc(authError(error))}</p>`; return; }
+  if (!data?.length) { box.innerHTML = '<p class="sub">Nic nie znaleziono. Spróbuj nazwy po angielsku albo lokalnej, albo wskaż miejsce na mapie.</p>'; return; }
+  f._results = data;
+  box.innerHTML = data.map((r, i) => `<button type="button" class="result" data-act="place-pick" data-i="${i}"><b>${esc(r.name)}</b><span>${esc(r.address)}</span></button>`).join('');
+}
+
+// ----- zgłoszenia uwag i błędów -----
+const APP_VER = '2026-12-10';
+const FB_KINDS = { blad: 'Błąd', pomysl: 'Pomysł', inne: 'Inne' };
+const FB_STATUS = { nowe: ['Wysłane', ''], przyjete: ['Przyjęte', 'acc'], zrobione: ['Zrobione', 'ok'], odrzucone: ['Nie tym razem', ''] };
+const recentErrors = [];
+const noteError = m => { const x = String(m || '').replace(/[0-9a-f-]{32,}/gi, '…').slice(0, 200); if (x && !recentErrors.includes(x)) { recentErrors.push(x); if (recentErrors.length > 5) recentErrors.shift(); } };
+window.addEventListener('error', e => noteError(e.message + (e.filename ? ` @${e.filename.split('/').pop()}:${e.lineno}` : '')));
+window.addEventListener('unhandledrejection', e => noteError('promise: ' + (e.reason?.message || e.reason)));
+const fbDiag = () => ({ wersja: APP_VER, urzadzenie: navigator.userAgent.replace(/\s*\([^)]*\)\s*/g, ' ').slice(0, 120), ekran: location.hash.replace(/[0-9a-f-]{36}/g, '…') || '#',
+  szer: innerWidth, motyw: document.documentElement.dataset.theme, aplikacja: isStandalone(), online: navigator.onLine, bledy: recentErrors.slice() });
+async function loadFeedback() {
+  const { data } = await sb.from('feedback').select('id, kind, body, status, reply, created_at, updated_at').order('created_at', { ascending: false }).limit(50);
+  S.feedback = data || [];
+  return S.feedback;
+}
+const fbUnseen = () => (S.feedback || []).filter(f => f.reply && String(f.updated_at) > LS.get('fbSeen_' + me(), '')).length;
+function fbItem(f, admin) {
+  const [st, cls] = FB_STATUS[f.status] || FB_STATUS.nowe;
+  const when = new Date(f.created_at).toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' });
+  return `<div class="fb"><div class="fb-h"><span class="st ${cls}">${st}</span><small>${FB_KINDS[f.kind] || ''} · ${when}${admin && f.author ? ' · ' + esc(f.author) : ''}</small></div>
+    <div class="fb-b">${esc(f.body)}</div>
+    ${admin && f.diag ? `<div class="fb-d">${esc(Object.entries(f.diag).map(([k, v]) => `${k}: ${Array.isArray(v) ? (v.join(' | ') || '–') : v}`).join(' · '))}</div>` : ''}
+    ${admin ? `<form class="fb-a" data-form="fb-answer" data-id="${f.id}">
+        <select class="i" name="status">${Object.entries(FB_STATUS).map(([k, [n]]) => `<option value="${k}" ${f.status === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+        <textarea class="i" name="reply" maxlength="1000" rows="2" placeholder="Odpowiedź (zobaczy ją zgłaszający)">${esc(f.reply || '')}</textarea>
+        <button class="btn small" type="submit">Zapisz</button></form>`
+      : f.reply ? `<div class="fb-r"><b>Odpowiedź:</b> ${esc(f.reply)}</div>` : ''}</div>`;
+}
+async function openFeedback(kind = 'blad') {
+  sheet('<h2>Zgłoś błąd lub pomysł</h2><p class="sub">Wczytuję…</p>');
+  const mine = await loadFeedback();
+  const last = mine.filter(f => f.reply).map(f => String(f.updated_at)).sort().pop();
+  if (last) LS.set('fbSeen_' + me(), last);
+  if (!$('#layer').innerHTML) return;
+  sheet(`<h2>Zgłoś błąd lub pomysł</h2>
+    <p class="sub" style="margin-top:-6px">Coś nie działa, czegoś brakuje albo masz pomysł? Każde zgłoszenie jest czytane, a odpowiedź zobaczysz tutaj.</p>
+    <form class="form" data-form="feedback">
+      <div class="seg three" role="radiogroup">${Object.entries(FB_KINDS).map(([k, n]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind ? 'checked' : ''}>${n}</label>`).join('')}</div>
+      <textarea class="i" name="body" maxlength="2000" rows="5" required placeholder="Co się stało albo co by Ci się przydało? Na którym ekranie?"></textarea>
+      <label class="toggle"><input type="checkbox" name="diag" checked> Dołącz informacje techniczne (wersja, telefon, ostatnie błędy)</label>
+      <div class="err" data-err role="alert"></div>
+      <button class="btn" type="submit">Wyślij</button>
+    </form>
+    ${mine.length ? `<div class="section-title">Twoje zgłoszenia</div><div class="fbs">${mine.map(f => fbItem(f, false)).join('')}</div>` : ''}`);
+  if (route().name === 'konto') viewAccount();
+}
+async function openFeedbackAdmin(filter = 'nowe') {
+  sheet('<h2>Zgłoszenia użytkowników</h2><p class="sub">Wczytuję…</p>');
+  const { data, error } = await sb.rpc('feedback_all');
+  if (!$('#layer').innerHTML) return;
+  if (error) { sheet(`<h2>Zgłoszenia użytkowników</h2><p class="err">${esc(authError(error))}</p>`); return; }
+  S.fbAll = data || [];
+  paintFeedbackAdmin(filter);
+}
+function paintFeedbackAdmin(filter) {
+  const all = S.fbAll || [], list = filter === 'all' ? all : all.filter(x => x.status === filter);
+  const chip = (k, n) => `<button data-act="fb-filter" data-k="${k}" aria-pressed="${filter === k}">${n}</button>`;
+  sheet(`<h2>Zgłoszenia użytkowników</h2><p class="sub" style="margin-top:-6px">Nowe: ${all.filter(x => x.status === 'nowe').length} · wszystkie: ${all.length}</p>
+    <div class="seg four">${chip('nowe', 'Nowe')}${chip('przyjete', 'Przyjęte')}${chip('zrobione', 'Zrobione')}${chip('all', 'Wszystkie')}</div>
+    <div class="fbs">${list.map(x => fbItem(x, true)).join('') || '<p class="sub">Brak zgłoszeń.</p>'}</div>`);
+}
+
 // ----- samouczek -----
 const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -608,6 +797,7 @@ function tourSlides() {
     { i: '👥', t: 'Wyjazd i ekipa', p: 'Załóż wyjazd przyciskiem „+ Nowy wyjazd”. W zakładce Ekipa wyślij znajomym link z zaproszeniem. Każdy ma własne konto i widzi ten sam wyjazd.' },
     { i: '💶', t: 'Koszty', p: 'Przyciskiem „+ Wydatek” dodasz koszty planowane przed wyjazdem i wydane w trakcie. Euro przeliczamy po kursie NBP, a paliwo policzy kalkulator.' },
     { i: '✅', t: 'Listy', p: 'Lista do spakowania: wspólna z przypisaniem, kto co bierze, i Twoja prywatna. Do tego sprawy do załatwienia z osobą i terminem.' },
+    { i: '📍', t: 'Miejsca', p: 'Zapisuj atrakcje, plaże i restauracje. Zobaczysz je na mapie, przypiszesz do dnia, a jednym stuknięciem włączysz nawigację.' },
     { i: '🤝', t: 'Rozliczenie', p: 'W zakładce Ekipa widać, kto komu ile oddaje, przy jak najmniejszej liczbie przelewów. Po przelewie stuknij „Oddane”.' },
   ];
   if (!isStandalone()) slides.push(isIOS()
@@ -635,6 +825,39 @@ function maybeTour() {
 }
 
 const actions = {
+  'feedback': () => openFeedback(),
+  'feedback-admin': () => openFeedbackAdmin(),
+  'fb-filter': el => paintFeedbackAdmin(el.dataset.k),
+  'place-filter': el => { S.placeFilter = el.dataset.v; paintPlaces(); },
+  'place': el => openPlace(el.dataset.id),
+  'place-new': () => openPlaceForm(null),
+  'place-edit': el => openPlaceForm(el.dataset.id),
+  'place-search': el => placeSearch(el.closest('form')),
+  'place-pick': el => {
+    const f = el.closest('form'), r = f._results?.[Number(el.dataset.i)]; if (!r) return;
+    setPick(f, f._map, r.lat, r.lng, r.address, 'Punkt z wyszukiwania ustawiony.');
+    f._map.setView(r.lat, r.lng, 14);
+    if (!f.name.value.trim()) f.name.value = r.name;
+    f.querySelector('[data-results]').innerHTML = '';
+  },
+  'place-visited': async el => {
+    const p = S.places.find(x => x.id === el.dataset.id); if (!p) return;
+    const { error } = await sb.from('places').update({ visited: !p.visited }).eq('id', p.id);
+    if (error) return toast(authError(error));
+    p.visited = !p.visited; S.dirty = false; closeSheet(); repaint(); toast(p.visited ? 'Zaliczone!' : 'Cofnięto');
+  },
+  'place-delete': async el => {
+    if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno?'; return; }
+    const { error } = await sb.from('places').delete().eq('id', el.dataset.id);
+    if (error) return toast(authError(error));
+    S.places = S.places.filter(x => x.id !== el.dataset.id); S.dirty = false; closeSheet(); repaint();
+  },
+  'recommend': async () => {
+    const text = 'Planuję wyjazdy w Wanderly: wspólny budżet, wydatki, listy i rozliczenie. Załóż konto i zobacz:';
+    if (navigator.share) { try { await navigator.share({ title: 'Wanderly', text, url: APP_URL }); } catch {} return; }
+    try { await navigator.clipboard.writeText(`${text} ${APP_URL}`); toast('Skopiowano link do aplikacji'); }
+    catch { toast(APP_URL, 6000); }
+  },
   'tour': el => openTour(Number(el.dataset.n)),
   'tour-end': () => { LS.set('tour_' + me(), 1); $('#layer').innerHTML = ''; if (S.dirty) { S.dirty = false; render(); } },
   'install': async () => { if (!installEvent) return; installEvent.prompt(); try { await installEvent.userChoice; } catch {} installEvent = null; },
@@ -732,6 +955,37 @@ const actions = {
 };
 
 const forms = {
+  async feedback(f, btn) {
+    const d = new FormData(f), body = String(d.get('body') || '').replace(/\r/g, '').trim().slice(0, 2000);
+    if (body.length < 3) { f.querySelector('[data-err]').textContent = 'Napisz kilka słów.'; return busy(btn, false); }
+    const { error } = await sb.from('feedback').insert({ kind: d.get('kind'), body, diag: d.get('diag') === 'on' ? fbDiag() : null });
+    if (error) { f.querySelector('[data-err]').textContent = authError(error); return busy(btn, false); }
+    toast('Dziękuję! Zgłoszenie wysłane.'); openFeedback(d.get('kind'));
+  },
+  async 'fb-answer'(f, btn) {
+    const d = new FormData(f);
+    const { error } = await sb.rpc('feedback_answer', { p_id: f.dataset.id, p_status: d.get('status'), p_reply: d.get('reply') || '' });
+    busy(btn, false);
+    if (error) return toast(authError(error));
+    const x = S.fbAll.find(y => y.id === f.dataset.id); if (x) { x.status = d.get('status'); x.reply = String(d.get('reply') || '').trim() || null; }
+    toast('Zapisano');
+  },
+  async place(f, btn) {
+    const d = new FormData(f), err = f.querySelector('[data-err]');
+    const name = String(d.get('name') || '').trim();
+    if (!name) { err.textContent = 'Podaj nazwę miejsca.'; return busy(btn, false); }
+    let url = String(d.get('url') || '').trim();
+    if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+    let lat = d.get('lat') ? Number(d.get('lat')) : null, lng = d.get('lng') ? Number(d.get('lng')) : null;
+    if (lat == null && url) { const c = parseCoords(url); if (c) ({ lat, lng } = c); }
+    const row = { name, kind: d.get('kind'), lat, lng, address: d.get('address') || null, url: url || null,
+      note: String(d.get('note') || '').trim() || null, day: d.get('day') || null };
+    const q = f.dataset.id ? sb.from('places').update(row).eq('id', f.dataset.id) : sb.from('places').insert({ ...row, trip_id: S.trip.id });
+    const { error } = await q;
+    if (error) { err.textContent = authError(error); return busy(btn, false); }
+    if (lat != null) S.mapView = { lat, lng, z: Math.max(S.mapView?.z || 12, 12) };
+    await loadTrip(S.trip.id); S.dirty = false; closeSheet(); repaint(); toast(f.dataset.id ? 'Zapisano' : 'Dodano miejsce');
+  },
   async expense(f, btn) {
     const v = readExpense(f), err = f.querySelector('[data-err]'), fail = m => { err.textContent = m; busy(btn, false); };
     const title = String(v.d.get('title') || '').trim();
@@ -850,6 +1104,9 @@ document.addEventListener('click', ev => {
   if (!el || !actions[el.dataset.act]) return;
   Promise.resolve(actions[el.dataset.act](el, ev)).catch(e => { console.error(e); toast(authError(e)); });
 });
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter' && ev.target.name === 'q' && ev.target.closest('form[data-form=place]')) { ev.preventDefault(); placeSearch(ev.target.closest('form')); }
+});
 document.addEventListener('submit', ev => {
   const f = ev.target.closest('[data-form]');
   if (!f || !forms[f.dataset.form]) return;
@@ -870,6 +1127,8 @@ sb.auth.onAuthStateChange((event, session) => {
   if (event === 'SIGNED_OUT') { S.profile = null; S.trips = null; S.trip = null; S.authMode = 'login'; render(); return; }
   if (session && !had) setTimeout(async () => {
     try { await loadProfile(); } catch (e) { console.error(e); }
+    sb.rpc('is_admin').then(({ data }) => { S.admin = data === true; }).catch(() => {});
+    loadFeedback().then(() => { if (fbUnseen() && ['home', 'konto'].includes(route().name)) render(); }).catch(() => {});
     if (LS.get('invite') && route().name !== 'zaproszenie') location.hash = '#zaproszenie'; else render();
   }, 0);
 });

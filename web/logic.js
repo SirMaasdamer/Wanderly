@@ -190,3 +190,55 @@ export function transfers(balanceMap) {
 }
 
 export const CURRENCIES = ['PLN', 'EUR', 'USD', 'GBP', 'CHF', 'CZK', 'HUF', 'NOK', 'SEK', 'DKK', 'TRY', 'JPY'];
+
+// ===================== Mapa (Web Mercator, kafelki 256 px) =====================
+const TILE = 256;
+export const clampLat = lat => Math.max(-85.05, Math.min(85.05, lat));
+export function project(lat, lng, z) {
+  const s = TILE * 2 ** z, r = Math.sin(clampLat(lat) * Math.PI / 180);
+  return { x: (lng + 180) / 360 * s, y: (0.5 - Math.log((1 + r) / (1 - r)) / (4 * Math.PI)) * s };
+}
+export function unproject(x, y, z) {
+  const s = TILE * 2 ** z, n = Math.PI - 2 * Math.PI * y / s;
+  return { lat: 180 / Math.PI * Math.atan(Math.sinh(n)), lng: x / s * 360 - 180 };
+}
+// Widok obejmujący wszystkie punkty: środek i największy zoom, przy którym mieszczą się z marginesem
+export function fitView(points, w, h, pad = 40, maxZ = 15) {
+  const pts = points.filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+  if (!pts.length) return null;
+  const lats = pts.map(p => p.lat), lngs = pts.map(p => p.lng);
+  const box = { n: Math.max(...lats), s: Math.min(...lats), e: Math.max(...lngs), w: Math.min(...lngs) };
+  let z = maxZ;
+  for (; z > 1; z--) {
+    const a = project(box.n, box.w, z), b = project(box.s, box.e, z);
+    if (b.x - a.x <= w - 2 * pad && b.y - a.y <= h - 2 * pad) break;
+  }
+  const a = project(box.n, box.w, z), b = project(box.s, box.e, z);
+  const c = unproject((a.x + b.x) / 2, (a.y + b.y) / 2, z);
+  return { lat: c.lat, lng: c.lng, z };
+}
+// Współrzędne z linku do Map Google / Apple / OpenStreetMap albo wpisane wprost („35.29, 23.96”)
+export function parseCoords(text) {
+  const s = decodeURIComponent(String(text || ''));
+  const pats = [/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/, /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,
+    /[?&](?:q|ll|query|center|daddr|destination)=(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/, /[#&]map=\d+\/(-?\d{1,2}\.\d+)\/(-?\d{1,3}\.\d+)/,
+    /^\s*(-?\d{1,2}\.\d+)\s*[,;]\s*(-?\d{1,3}\.\d+)\s*$/];
+  for (const re of pats) {
+    const m = re.exec(s);
+    if (m) { const lat = Number(m[1]), lng = Number(m[2]); if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return { lat, lng }; }
+  }
+  return null;
+}
+export function navLinks(lat, lng, name = '') {
+  const q = encodeURIComponent(name);
+  return {
+    google: `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
+    apple: `https://maps.apple.com/?ll=${lat},${lng}&q=${q || 'Miejsce'}`,
+  };
+}
+// Odległość w km (wzór haversine)
+export function distanceKm(a, b) {
+  const R = 6371, rad = Math.PI / 180, dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}

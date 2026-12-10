@@ -18,6 +18,11 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
   Baza trzyma tylko skrót SHA-256 tokenu zaproszenia; token jest wyłącznie w linku (`#z=…`).
 - Koszty zapisuje funkcja `save_expense` (koszt + udziały w jednej transakcji, suma udziałów = `amount_pln`).
   Kursy walut: `fx_rate(waluta, data)` pyta NBP (tabela A, rozszerzenie `http`) i trzyma wynik w `private.fx_rates`.
+- Miejsca: tabela `places`; wyszukiwanie `geocode(tekst, lat, lng)` przez Nominatim (User-Agent Wanderly, 1 zapytanie/s,
+  pamięć 30 dni w `private.geocode_cache`). Mapa w `web/map.js` bez bibliotek, kafelki z tile.openstreetmap.org
+  (w CSP `img-src`, z podpisem © OpenStreetMap).
+- Zgłoszenia: tabela `feedback` (każdy widzi swoje), autor aplikacji w `private.admins` (wpisany ręcznie, poza migracjami)
+  widzi wszystkie przez `feedback_all()` i odpowiada przez `feedback_answer()`.
 - Kwoty w logice liczymy w groszach (`cents`), żeby rozliczenie zawsze się sumowało.
 - Migracje zapisuj w `supabase/migrations/<wersja>_<nazwa>.sql` dokładnie tak, jak zostały zastosowane
   (wersja z `supabase_migrations.schema_migrations`).

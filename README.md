@@ -13,6 +13,8 @@ i do załatwienia, rozliczenie „kto komu ile”. Każdy ma konto, zakłada wyj
 - [x] Koszty: kategorie, plan / wydane, waluty z kursem NBP, kalkulator paliwa, podział po równo albo ręcznie
 - [x] Listy: do spakowania (wspólne i osobiste), do kupienia i załatwienia
 - [x] Rozliczenie „kto komu ile” ze spłatami
+- [x] Miejsca do zobaczenia na mapie (OpenStreetMap), wyszukiwanie, przypisanie do dnia, nawigacja
+- [x] Samouczek, polecanie aplikacji, zgłoszenia błędów i pomysłów z odpowiedziami
 - [ ] Praca bez zasięgu, paragony
 
 ## Jak to działa

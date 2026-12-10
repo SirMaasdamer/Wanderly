@@ -1,7 +1,7 @@
 // Service worker: aplikacja otwiera się także bez internetu.
 // Link z zaproszeniem trzyma token po „#”, więc nie trafia on do serwera strony.
-const CACHE = 'wanderly-v3';
-const SHELL = ['./', 'app.js', 'logic.js', 'theme.js', 'config.js', 'manifest.webmanifest',
+const CACHE = 'wanderly-v4';
+const SHELL = ['./', 'app.js', 'logic.js', 'map.js', 'theme.js', 'config.js', 'manifest.webmanifest',
   'vendor/supabase/supabase.mjs', 'vendor/fonts/PlusJakartaSans.woff2', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 const SCOPE = new URL('./', self.location).pathname;
 

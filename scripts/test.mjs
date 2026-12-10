@@ -105,4 +105,28 @@ t('balances + transfers', () => {
   const g = L.transfers(L.balances(m, [{ status: 'spent', paid_by: 'a', amount_pln: 100, expense_shares: L.splitEqual(100, ['a', 'b', 'c']) }]));
   assert.equal(L.cents(g.reduce((s, x) => s + x.amount, 0)), 6666);
 });
+
+t('project/unproject', () => {
+  const p = L.project(35.29, 23.96, 10), q = L.unproject(p.x, p.y, 10);
+  assert.ok(Math.abs(q.lat - 35.29) < 1e-9 && Math.abs(q.lng - 23.96) < 1e-9);
+  assert.deepEqual(L.project(0, 0, 0), { x: 128, y: 128 });
+});
+t('fitView', () => {
+  const v = L.fitView([{ lat: 35.27, lng: 23.53 }, { lat: 35.30, lng: 25.16 }], 390, 260);
+  assert.ok(v.z >= 7 && v.z <= 9, 'zoom ' + v.z);
+  assert.ok(Math.abs(v.lng - 24.345) < 0.01);
+  assert.equal(L.fitView([], 300, 200), null);
+  assert.equal(L.fitView([{ lat: 35.3, lng: 25.1 }], 300, 200, 40, 14).z, 14);
+});
+t('parseCoords', () => {
+  assert.deepEqual(L.parseCoords('https://www.google.com/maps/place/Elafonisi/@35.2716,23.5413,15z/data=!3m1!4b1!4m6!3m5!3d35.2712!4d23.5402'), { lat: 35.2712, lng: 23.5402 });
+  assert.deepEqual(L.parseCoords('https://www.google.com/maps/@35.29,23.96,12z'), { lat: 35.29, lng: 23.96 });
+  assert.deepEqual(L.parseCoords('https://maps.apple.com/?ll=35.30,25.16&q=Knossos'), { lat: 35.3, lng: 25.16 });
+  assert.deepEqual(L.parseCoords('https://www.openstreetmap.org/#map=14/35.2913/23.9585'), { lat: 35.2913, lng: 23.9585 });
+  assert.deepEqual(L.parseCoords(' 35.29, 23.96 '), { lat: 35.29, lng: 23.96 });
+  assert.equal(L.parseCoords('https://maps.app.goo.gl/abc123'), null);
+  assert.equal(L.parseCoords('Knossos'), null);
+});
+t('distanceKm', () => { assert.ok(Math.abs(L.distanceKm({ lat: 52.23, lng: 21.01 }, { lat: 50.06, lng: 19.94 }) - 252) < 5); });
+
 console.log(`logic: ${n} testów OK`);

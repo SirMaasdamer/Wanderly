@@ -187,6 +187,7 @@ async function viewHome() {
   paintHome();
 }
 function paintHome() {
+  setTimeout(maybeTour, 300);
   const trips = sortTrips(S.trips || []);
   const card = t => {
     const st = tripStatus(t.start_date, t.end_date), n = t.trip_members?.length || 1;
@@ -429,6 +430,7 @@ function viewAccount() {
     </form>
     <div class="card"><div class="sub" style="font-weight:700;margin-bottom:8px">Wygląd</div>
       <div class="seg" style="grid-template-columns:repeat(3,1fr)">${opt('auto', 'Jak telefon')}${opt('light', 'Jasny')}${opt('dark', 'Ciemny')}</div></div>
+    <button class="btn ghost" data-act="tour" data-n="0">Jak działa Wanderly</button>
     <button class="btn danger" data-act="logout">Wyloguj się</button>`;
 }
 
@@ -595,7 +597,47 @@ function openItem(id) {
 }
 const repaint = () => { const r = route(); if (r.name === 'trip') paintTrip(r); };
 
+// ----- samouczek -----
+const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let installEvent = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvent = e; });
+function tourSlides() {
+  const slides = [
+    { i: '🧳', t: 'Witaj w Wanderly', p: 'Cały wyjazd w jednym miejscu: budżet, wydatki, listy i rozliczenie. Wspólne dla całej ekipy, na żywo.' },
+    { i: '👥', t: 'Wyjazd i ekipa', p: 'Załóż wyjazd przyciskiem „+ Nowy wyjazd”. W zakładce Ekipa wyślij znajomym link z zaproszeniem. Każdy ma własne konto i widzi ten sam wyjazd.' },
+    { i: '💶', t: 'Koszty', p: 'Przyciskiem „+ Wydatek” dodasz koszty planowane przed wyjazdem i wydane w trakcie. Euro przeliczamy po kursie NBP, a paliwo policzy kalkulator.' },
+    { i: '✅', t: 'Listy', p: 'Lista do spakowania: wspólna z przypisaniem, kto co bierze, i Twoja prywatna. Do tego sprawy do załatwienia z osobą i terminem.' },
+    { i: '🤝', t: 'Rozliczenie', p: 'W zakładce Ekipa widać, kto komu ile oddaje, przy jak najmniejszej liczbie przelewów. Po przelewie stuknij „Oddane”.' },
+  ];
+  if (!isStandalone()) slides.push(isIOS()
+    ? { i: '📱', t: 'Dodaj do ekranu', p: 'W Safari stuknij Udostępnij (kwadrat ze strzałką), potem „Do ekranu początkowego”. Wanderly otworzysz wtedy jak zwykłą aplikację. Zaloguj się w niej tym samym kontem.', install: true }
+    : { i: '📱', t: 'Zainstaluj aplikację', p: 'W menu przeglądarki (⋮) wybierz „Zainstaluj aplikację” albo „Dodaj do ekranu głównego”. Wanderly otworzysz wtedy jak zwykłą aplikację.', install: true });
+  return slides;
+}
+function openTour(n = 0) {
+  const slides = tourSlides(), x = slides[n], last = n === slides.length - 1;
+  $('#layer').innerHTML = `<div class="tour" role="dialog" aria-modal="true" aria-label="Samouczek">
+    <button class="tour-skip" data-act="tour-end">Pomiń</button>
+    <div class="tour-art" aria-hidden="true"><span>${x.i}</span></div>
+    <h2>${esc(x.t)}</h2><p>${esc(x.p)}</p>
+    ${x.install && installEvent ? '<button class="btn ghost" data-act="install">Zainstaluj teraz</button>' : ''}
+    <div class="dots" aria-hidden="true">${slides.map((_, k) => `<i class="${k === n ? 'on' : ''}"></i>`).join('')}</div>
+    <div class="tour-nav">
+      ${n > 0 ? `<button class="btn ghost" data-act="tour" data-n="${n - 1}">Wstecz</button>` : '<span></span>'}
+      <button class="btn" data-act="${last ? 'tour-end' : 'tour'}" data-n="${n + 1}">${last ? 'Zaczynamy' : 'Dalej'}</button>
+    </div></div>`;
+}
+function maybeTour() {
+  if (!S.session || LS.get('tour_' + me()) || $('#layer').innerHTML) return;
+  if (['zaproszenie', 'nowe-haslo'].includes(route().name)) return;
+  openTour(0);
+}
+
 const actions = {
+  'tour': el => openTour(Number(el.dataset.n)),
+  'tour-end': () => { LS.set('tour_' + me(), 1); $('#layer').innerHTML = ''; if (S.dirty) { S.dirty = false; render(); } },
+  'install': async () => { if (!installEvent) return; installEvent.prompt(); try { await installEvent.userChoice; } catch {} installEvent = null; },
   'expense': el => openExpense(el.dataset.id || null),
   'expense-delete': async el => {
     if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno usunąć?'; return; }
@@ -684,7 +726,7 @@ const actions = {
     busy(el, true);
     const { data, error } = await sb.rpc('join_trip', { p_token: LS.get('invite') });
     if (error) { busy(el, false); return toast(authError(error)); }
-    LS.del('invite'); S.trips = null; toast('Witaj w ekipie!'); go('#w/' + data);
+    LS.del('invite'); S.trips = null; toast('Witaj w ekipie!'); go('#w/' + data); setTimeout(maybeTour, 900);
   },
   'decline': () => { LS.del('invite'); go('#'); },
 };

@@ -208,6 +208,22 @@ form.add{display:flex;flex-direction:column;gap:10px;padding:12px}
 .item-t b{display:block;font-weight:600}
 .item-t span{font-size:12.5px;color:var(--muted)}
 .item.done .item-t b{text-decoration:line-through;color:var(--muted)}
+
+/* samouczek */
+.tour{position:fixed;inset:0;z-index:25;background:var(--bg);display:flex;flex-direction:column;align-items:center;text-align:center;
+  padding:calc(24px + env(safe-area-inset-top,0px)) 24px calc(24px + env(safe-area-inset-bottom,0px));gap:12px;overflow:auto}
+.tour-skip{align-self:flex-end;background:none;border:0;color:var(--muted);font-weight:700;padding:6px}
+.tour-art{width:min(62vw,240px);aspect-ratio:1;border-radius:36px;margin:4vh 0 10px;display:grid;place-items:center;position:relative;overflow:hidden;
+  background:linear-gradient(165deg,var(--sea-1),var(--sea-2) 55%,var(--sea-3))}
+.tour-art::after{content:"";position:absolute;right:-22%;top:-22%;width:62%;height:62%;border-radius:50%;background:var(--sun);opacity:.9}
+.tour-art span{font-size:min(24vw,92px);position:relative;z-index:1;filter:drop-shadow(0 6px 14px rgba(0,0,0,.25))}
+.tour h2{font-size:28px;font-weight:800}
+.tour p{color:var(--muted);font-size:16px;max-width:34ch;margin:0}
+.tour .btn.ghost[data-act=install]{max-width:320px}
+.dots{display:flex;gap:7px;margin-top:auto;padding-top:18px}
+.dots i{width:8px;height:8px;border-radius:9px;background:var(--line);transition:width .2s}
+.dots i.on{width:22px;background:var(--accent)}
+.tour-nav{display:grid;grid-template-columns:1fr 1.4fr;gap:10px;width:100%;max-width:420px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom,0px));z-index:30;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:700;font-size:14px;max-width:90vw}
 .offline{background:var(--warn);color:#fff;text-align:center;font-size:12.5px;font-weight:700;padding:4px}
 </style>

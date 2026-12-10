@@ -16,6 +16,9 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
   z funkcjami `private.is_member` / `private.is_organizer`.
 - Zakładanie wyjazdu, zaproszenia i dołączanie: funkcje `create_trip`, `create_invite`, `invite_info`, `join_trip`.
   Baza trzyma tylko skrót SHA-256 tokenu zaproszenia; token jest wyłącznie w linku (`#z=…`).
+- Koszty zapisuje funkcja `save_expense` (koszt + udziały w jednej transakcji, suma udziałów = `amount_pln`).
+  Kursy walut: `fx_rate(waluta, data)` pyta NBP (tabela A, rozszerzenie `http`) i trzyma wynik w `private.fx_rates`.
+- Kwoty w logice liczymy w groszach (`cents`), żeby rozliczenie zawsze się sumowało.
 - Migracje zapisuj w `supabase/migrations/<wersja>_<nazwa>.sql` dokładnie tak, jak zostały zastosowane
   (wersja z `supabase_migrations.schema_migrations`).
 - Po każdej migracji: test RLS na dwóch-trzech udawanych użytkownikach w transakcji z `rollback` i przegląd advisorów.

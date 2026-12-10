@@ -76,12 +76,14 @@ export function fmtMoney(v, cur = 'PLN') {
 }
 
 // „1 234,50” / „1234.5” / „1 234 zł” → 1234.5; puste → null; błędne → NaN
-export function parseAmount(s) {
+export function parseAmount(s, decimals = 2) {
   const t = String(s ?? '').replace(/zł|pln/gi, '').replace(/[\s ]/g, '').replace(',', '.');
   if (t === '') return null;
-  if (!/^\d+(\.\d{1,2})?$/.test(t)) return NaN;
+  if (!new RegExp(`^\\d+(\\.\\d{1,${decimals}})?$`).test(t)) return NaN;
   return Number(t);
 }
+// kurs waluty: do 6 miejsc po przecinku
+export const parseRate = s => parseAmount(s, 6);
 
 export function initials(name) {
   const p = String(name || '?').trim().split(/\s+/);
@@ -105,3 +107,86 @@ export function authError(e) {
   if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return 'Brak połączenia z internetem.';
   return m || 'Coś poszło nie tak.';
 }
+
+// ===================== Koszty i rozliczenie (kwoty liczone w groszach) =====================
+export const cents = x => Math.round(Number(x || 0) * 100);
+export const fromCents = c => Math.round(c) / 100;
+
+// Kwota w złotówkach tak, jak liczy ją baza: round(kwota × kurs, 2)
+export const toPln = (amount, rate) => fromCents(Math.round(Number(amount) * Number(rate) * 100 + 1e-9));
+
+// Po równo: reszta groszy trafia do pierwszych osób, suma zawsze równa kwocie
+export function splitEqual(totalPln, memberIds) {
+  const ids = [...memberIds];
+  if (!ids.length) return [];
+  const t = cents(totalPln), base = Math.floor(t / ids.length);
+  let rest = t - base * ids.length;
+  return ids.map(id => ({ member_id: id, amount_pln: fromCents(base + (rest-- > 0 ? 1 : 0)) }));
+}
+
+// Kwoty ręcznie (w walucie kosztu): przeliczenie na złotówki i wyrównanie groszy do sumy kosztu
+export function splitCustom(totalPln, entries, rate) {
+  const parts = entries.filter(e => Number(e.amount) > 0).map(e => ({ member_id: e.member_id, c: Math.round(Number(e.amount) * Number(rate) * 100) }));
+  if (!parts.length) return [];
+  const diff = cents(totalPln) - parts.reduce((s, p) => s + p.c, 0);
+  parts[0].c += diff;
+  return parts.map(p => ({ member_id: p.member_id, amount_pln: fromCents(p.c) }));
+}
+
+// Kalkulator paliwa: km × spalanie / 100 × cena (× 2 w obie strony)
+export function fuelCost({ km, per100, price, roundTrip = false }) {
+  const dist = Number(km) * (roundTrip ? 2 : 1);
+  const liters = dist * Number(per100) / 100;
+  return { dist, liters: Math.round(liters * 10) / 10, cost: fromCents(Math.round(liters * Number(price) * 100)) };
+}
+
+// Podsumowanie wyjazdu
+export function summarize(expenses, budget, myMemberId) {
+  let spent = 0, planned = 0, mine = 0;
+  const byCat = new Map();
+  for (const e of expenses) {
+    const c = cents(e.amount_pln);
+    if (e.status === 'planned') planned += c; else spent += c;
+    byCat.set(e.category_id || null, (byCat.get(e.category_id || null) || 0) + c);
+    for (const s of e.expense_shares || []) if (s.member_id === myMemberId) mine += cents(s.amount_pln);
+  }
+  return {
+    spent: fromCents(spent), planned: fromCents(planned), total: fromCents(spent + planned), mine: fromCents(mine),
+    left: budget == null ? null : fromCents(cents(budget) - spent - planned),
+    byCategory: [...byCat].map(([id, c]) => ({ category_id: id, total: fromCents(c) })).sort((a, b) => b.total - a.total),
+  };
+}
+
+// Saldo każdej osoby (tylko koszty wydane): + zapłacił więcej, niż wynosi jego część; − jest winien
+export function balances(members, expenses, settlements = []) {
+  const b = new Map(members.map(m => [m.id, 0]));
+  const add = (id, c) => { if (id && b.has(id)) b.set(id, b.get(id) + c); };
+  for (const e of expenses) {
+    if (e.status !== 'spent') continue;
+    const shares = e.expense_shares || [];
+    if (!e.paid_by || !shares.length) continue;
+    add(e.paid_by, cents(e.amount_pln));
+    for (const s of shares) add(s.member_id, -cents(s.amount_pln));
+  }
+  for (const s of settlements) { add(s.from_member, cents(s.amount_pln)); add(s.to_member, -cents(s.amount_pln)); }
+  return b; // w groszach
+}
+
+// Jak najmniej przelewów: największy dłużnik oddaje największemu wierzycielowi
+export function transfers(balanceMap) {
+  const debt = [], cred = [];
+  for (const [id, c] of balanceMap) { if (c < 0) debt.push({ id, c: -c }); else if (c > 0) cred.push({ id, c }); }
+  debt.sort((a, b) => b.c - a.c); cred.sort((a, b) => b.c - a.c);
+  const out = [];
+  let i = 0, j = 0;
+  while (i < debt.length && j < cred.length) {
+    const x = Math.min(debt[i].c, cred[j].c);
+    if (x > 0) out.push({ from: debt[i].id, to: cred[j].id, amount: fromCents(x) });
+    debt[i].c -= x; cred[j].c -= x;
+    if (debt[i].c === 0) i++;
+    if (cred[j].c === 0) j++;
+  }
+  return out;
+}
+
+export const CURRENCIES = ['PLN', 'EUR', 'USD', 'GBP', 'CHF', 'CZK', 'HUF', 'NOK', 'SEK', 'DKK', 'TRY', 'JPY'];

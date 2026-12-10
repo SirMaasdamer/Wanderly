@@ -10,9 +10,9 @@ i do załatwienia, rozliczenie „kto komu ile”. Każdy ma konto, zakłada wyj
 
 ## Stan prac
 - [x] Konta, wyjazdy, zaproszenia linkiem, ekipa, osoby bez konta
-- [ ] Koszty: kategorie, plan / wydane, euro, kalkulator paliwa
-- [ ] Listy: do spakowania, do kupienia i załatwienia
-- [ ] Rozliczenie „kto komu ile”
+- [x] Koszty: kategorie, plan / wydane, waluty z kursem NBP, kalkulator paliwa, podział po równo albo ręcznie
+- [x] Listy: do spakowania (wspólne i osobiste), do kupienia i załatwienia
+- [x] Rozliczenie „kto komu ile” ze spłatami
 - [ ] Praca bez zasięgu, paragony
 
 ## Jak to działa

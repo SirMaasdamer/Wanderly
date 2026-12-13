@@ -167,6 +167,7 @@ async function render() {
 function viewAuth() {
   setTabs(null); setTop('');
   const m = S.authMode, inv = LS.get('invite');
+  if (m !== 'reset' && isMobile() && !isStandalone() && !S.browserLogin) return viewInstallFirst(inv);
   const head = m === 'reset' ? 'Nowe hasło' : 'Wanderly';
   $('#view').innerHTML = `
   <div class="welcome">
@@ -188,6 +189,25 @@ function viewAuth() {
     ${m === 'login' ? `<button type="button" class="link" data-act="auth-mode" data-mode="reset">Nie pamiętasz hasła?</button>` : ''}
     ${m === 'reset' ? `<button type="button" class="link" data-act="auth-mode" data-mode="login">Wróć do logowania</button>` : ''}
   </form>`;
+}
+
+// Na telefonie w przeglądarce: najpierw ikona na ekranie, logowanie już w aplikacji (na iPhonie aplikacja z ikony
+// nie widzi logowania z Safari, więc inaczej trzeba by logować się dwa razy)
+function viewInstallFirst(inv) {
+  $('#view').innerHTML = `
+  <div class="welcome"><div class="logo" aria-hidden="true"></div><h1>Wanderly</h1>
+    <p>Wyjazdy z ekipą: budżet, wydatki, listy i rozliczenie w jednym miejscu.</p></div>
+  <div class="card install-first">
+    <b>Najpierw dodaj Wanderly do ekranu ${isIOS() ? 'początkowego' : 'głównego'}</b>
+    <p class="sub">Otworzysz ją jak zwykłą aplikację, bez paska przeglądarki. Zalogujesz się już w niej, tylko raz.</p>
+    ${installSteps()}
+    ${installNowBtn()}
+    <p class="sub" style="margin:10px 0 0">Potem otwórz <b>Wanderly</b> z ikony na ekranie i tam załóż konto albo się zaloguj.</p>
+  </div>
+  ${inv ? `<div class="card invite-note"><b>📩 Masz zaproszenie do wyjazdu</b>
+    <p class="sub">Po zalogowaniu w aplikacji z ikony stuknij <b>Mam zaproszenie</b> na liście wyjazdów i wklej ten sam link z zaproszeniem.</p>
+    <button class="btn small ghost" type="button" data-act="copy-invite">Skopiuj link zaproszenia</button></div>` : ''}
+  <button class="link center" type="button" data-act="browser-login">Wolę zalogować się w przeglądarce</button>`;
 }
 
 function viewNewPassword() {
@@ -227,7 +247,9 @@ function paintHome() {
     ${trips.length ? `<div class="list">${active.map(card).join('')}</div>
       ${past.length ? `<div class="section-title">Minione</div><div class="list">${past.map(card).join('')}</div>` : ''}`
     : `<div class="empty card"><b>Pierwszy wyjazd?</b>Załóż go i zaproś ekipę. Wszyscy zobaczą ten sam budżet, wydatki i listy.</div>`}
-    <div class="home-links"><button class="link" data-act="recommend">Poleć Wanderly znajomym</button><span>·</span><button class="link" data-act="feedback">Zgłoś błąd lub pomysł${fbUnseen() ? ' •' : ''}</button></div>
+    ${isMobile() && !isStandalone() && !LS.get('noinstall') ? `<div class="card install-box"><b>Dodaj Wanderly do ekranu ${isIOS() ? 'początkowego' : 'głównego'}</b>${installSteps()}
+      <div class="row2">${installNowBtn()}<button class="btn small ghost" type="button" data-act="hide-install">Ukryj</button></div></div>` : ''}
+    <div class="home-links"><button class="link" data-act="invite-paste">Mam zaproszenie</button><span>·</span><button class="link" data-act="recommend">Poleć Wanderly znajomym</button><span>·</span><button class="link" data-act="feedback">Zgłoś błąd lub pomysł${fbUnseen() ? ' •' : ''}</button></div>
     <button class="fab solo" data-act="go" data-to="#nowy">+ Nowy wyjazd</button>`;
 }
 
@@ -1029,7 +1051,18 @@ async function showTicketFile(t) {
 const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let installEvent = null;
-window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvent = e; });
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvent = e; document.querySelectorAll('[data-act="install"]').forEach(b => { b.hidden = false; }); });
+window.addEventListener('appinstalled', () => { LS.set('noinstall', true); document.querySelectorAll('.install-box').forEach(b => b.remove()); });
+const isAndroid = () => /Android/.test(navigator.userAgent);
+const isMobile = () => isIOS() || isAndroid();
+// Instrukcja dodania do ekranu głównego: iPhone (Safari albo Chrome) i Android (Chrome), jak w Domowniku
+function installSteps() {
+  if (isIOS()) return /CriOS/.test(navigator.userAgent)
+    ? '<ol class="isteps"><li>Stuknij <b>Udostępnij</b> (kwadrat ze strzałką w górę) w pasku adresu u góry.</li><li>Wybierz <b>Dodaj do ekranu początkowego</b>, potem <b>Dodaj</b>.</li></ol>'
+    : '<ol class="isteps"><li>Stuknij <b>Udostępnij</b> (kwadrat ze strzałką w górę) na dole ekranu Safari.</li><li>Przewiń listę i wybierz <b>Do ekranu początkowego</b>, potem <b>Dodaj</b>.</li></ol>';
+  return '<ol class="isteps"><li>Otwórz tę stronę w <b>Chrome</b>.</li><li>Stuknij <b>⋮</b> w prawym górnym rogu.</li><li>Wybierz <b>Zainstaluj aplikację</b> albo <b>Dodaj do ekranu głównego</b>, potem <b>Zainstaluj</b>.</li></ol>';
+}
+const installNowBtn = () => `<button class="btn small" type="button" data-act="install" ${installEvent ? '' : 'hidden'}>Zainstaluj teraz</button>`;
 function tourSlides() {
   const slides = [
     { i: '🧳', t: 'Witaj w Wanderly', p: 'Cały wyjazd w jednym miejscu: budżet, wydatki, listy i rozliczenie. Wspólne dla całej ekipy, na żywo.' },
@@ -1064,6 +1097,18 @@ function maybeTour() {
 }
 
 const actions = {
+  'browser-login': () => { S.browserLogin = true; viewAuth(); },
+  'hide-install': el => { LS.set('noinstall', true); el.closest('.install-box')?.remove(); },
+  'copy-invite': async () => {
+    const url = `${APP_URL}#z=${LS.get('invite')}`;
+    try { await navigator.clipboard.writeText(url); toast('Skopiowano link zaproszenia'); } catch { toast(url, 8000); }
+  },
+  'invite-paste': () => {
+    sheet(`<h2>Mam zaproszenie</h2><form class="form" data-form="invite-paste">
+      <label class="f">Wklej link z zaproszeniem<textarea class="i" name="link" rows="3" required placeholder="https://sirmaasdamer.github.io/Wanderly/#z=…"></textarea></label>
+      <div class="err" data-err role="alert"></div>
+      <button class="btn" type="submit">Dalej</button></form>`);
+  },
   'ticket': el => openTicket(el.dataset.id),
   'ticket-new': el => openTicketForm(null, { place: el.dataset.place || '' }),
   'ticket-edit': el => openTicketForm(el.dataset.id),
@@ -1235,6 +1280,12 @@ const actions = {
 
 Object.assign(actions, planActions, extraActions, pushActions);
 const forms = {
+  async 'invite-paste'(f, btn) {
+    const m = /#z=([A-Za-z0-9_-]{16,64})/.exec(String(new FormData(f).get('link') || ''));
+    const tok = m && inviteFromHash('#z=' + m[1]);
+    if (!tok) { f.querySelector('[data-err]').textContent = 'To nie wygląda na link z zaproszeniem do Wanderly.'; return busy(btn, false); }
+    LS.set('invite', tok); S.dirty = false; closeSheet(); go('#zaproszenie');
+  },
   async ticket(f, btn) {
     const d = new FormData(f), err = f.querySelector('[data-err]'), fail = m => { err.textContent = m; busy(btn, false); };
     const title = String(d.get('title') || '').trim();

@@ -306,3 +306,77 @@ export function guessMime(name, type) {
   if (n.endsWith('.webp')) return 'image/webp';
   return '';
 }
+
+// ===================== Plan dnia =====================
+// Wpisy dnia z różnych miejsc aplikacji, ułożone po godzinie; bez godziny na końcu
+const TYPE_ORDER = { plan: 0, ticket: 1, place: 2, todo: 3 };
+export function buildDay(day, { places = [], tickets = [], plan = [], todos = [] }) {
+  const out = [
+    ...plan.filter(x => x.day === day).map(x => ({ type: 'plan', time: x.at_time, ref: x })),
+    ...tickets.filter(x => x.valid_on === day).map(x => ({ type: 'ticket', time: x.at_time, ref: x })),
+    ...places.filter(x => x.day === day).map(x => ({ type: 'place', time: x.start_time, ref: x })),
+    ...todos.filter(x => x.due_on === day && !x.done).map(x => ({ type: 'todo', time: null, ref: x })),
+  ].map(e => ({ ...e, time: e.time ? String(e.time).slice(0, 5) : null }));
+  return out.sort((a, b) => {
+    if (a.time && b.time && a.time !== b.time) return a.time.localeCompare(b.time);
+    if (!!a.time !== !!b.time) return a.time ? -1 : 1;
+    if (a.type !== b.type) return TYPE_ORDER[a.type] - TYPE_ORDER[b.type];
+    return (a.ref.position ?? 0) - (b.ref.position ?? 0) || String(a.ref.created_at || '').localeCompare(String(b.ref.created_at || ''));
+  });
+}
+// Który dzień pokazać: dziś w trakcie wyjazdu, inaczej pierwszy
+export function defaultDay(days, today = new Date()) {
+  const t = isoDate(today);
+  return days.includes(t) ? t : days[0] || null;
+}
+
+// ===================== Pogoda (kody WMO z Open-Meteo) =====================
+const WMO = [[0, '☀️', 'Słonecznie'], [1, '🌤️', 'Przeważnie słonecznie'], [2, '⛅', 'Częściowe zachmurzenie'], [3, '☁️', 'Pochmurno'],
+  [45, '🌫️', 'Mgła'], [48, '🌫️', 'Mgła'], [51, '🌦️', 'Mżawka'], [53, '🌦️', 'Mżawka'], [55, '🌦️', 'Mżawka'], [56, '🌧️', 'Marznąca mżawka'], [57, '🌧️', 'Marznąca mżawka'],
+  [61, '🌧️', 'Słaby deszcz'], [63, '🌧️', 'Deszcz'], [65, '🌧️', 'Ulewa'], [66, '🌧️', 'Marznący deszcz'], [67, '🌧️', 'Marznący deszcz'],
+  [71, '🌨️', 'Słaby śnieg'], [73, '🌨️', 'Śnieg'], [75, '❄️', 'Intensywny śnieg'], [77, '🌨️', 'Śnieg ziarnisty'],
+  [80, '🌦️', 'Przelotny deszcz'], [81, '🌦️', 'Przelotny deszcz'], [82, '⛈️', 'Gwałtowne opady'], [85, '🌨️', 'Przelotny śnieg'], [86, '🌨️', 'Przelotny śnieg'],
+  [95, '⛈️', 'Burza'], [96, '⛈️', 'Burza z gradem'], [99, '⛈️', 'Burza z gradem']];
+export function weatherInfo(code) {
+  const w = WMO.find(x => x[0] === Number(code));
+  return w ? { icon: w[1], text: w[2] } : { icon: '🌡️', text: '' };
+}
+// Prognoza Open-Meteo (daily) → mapa dzień → {code, max, min, rain}
+export function forecastByDay(daily) {
+  const out = {};
+  (daily?.time || []).forEach((d, i) => {
+    out[d] = { code: daily.weather_code?.[i], max: Math.round(daily.temperature_2m_max?.[i]), min: Math.round(daily.temperature_2m_min?.[i]),
+      rain: daily.precipitation_probability_max?.[i] ?? null };
+  });
+  return out;
+}
+// Zeszłoroczne dane z archiwum → średnie i liczba deszczowych dni
+export function lastYearSummary(daily) {
+  const mx = (daily?.temperature_2m_max || []).filter(Number.isFinite), mn = (daily?.temperature_2m_min || []).filter(Number.isFinite);
+  if (!mx.length) return null;
+  const avg = a => Math.round(a.reduce((s, x) => s + x, 0) / a.length);
+  return { max: avg(mx), min: avg(mn), rainyDays: (daily.precipitation_sum || []).filter(x => x >= 1).length, days: mx.length };
+}
+export const shiftYear = (iso, n = -1) => { const d = parseDate(iso); if (!d) return null; d.setFullYear(d.getFullYear() + n); return isoDate(d); };
+
+// ===================== Eksport kosztów (CSV dla Excela) =====================
+const csvCell = v => { const s = v == null ? '' : String(v); return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+const plNum = n => n == null || n === '' ? '' : String(Number(n).toFixed(2)).replace('.', ',');
+// Polski Excel: średnik jako separator, przecinek dziesiętny, BOM dla polskich znaków
+export function expensesCsv(expenses, { categories = [], members = [] } = {}) {
+  const cat = id => categories.find(c => c.id === id)?.name || '';
+  const mem = id => members.find(m => m.id === id)?.display_name || '';
+  const head = ['Data', 'Za co', 'Kategoria', 'Status', 'Kwota', 'Waluta', 'Kurs', 'Kwota PLN', 'Płacił(a)', ...members.map(m => m.display_name)];
+  const rows = expenses.map(e => {
+    const sh = new Map((e.expense_shares || []).map(s => [s.member_id, s.amount_pln]));
+    return [e.spent_on || '', e.title, cat(e.category_id), e.status === 'planned' ? 'planowany' : 'wydany', plNum(e.amount), e.currency,
+      e.currency === 'PLN' ? '' : String(e.fx_rate).replace('.', ','), plNum(e.amount_pln), mem(e.paid_by), ...members.map(m => sh.has(m.id) ? plNum(sh.get(m.id)) : '')];
+  });
+  return '﻿' + [head, ...rows].map(r => r.map(csvCell).join(';')).join('\r\n') + '\r\n';
+}
+// Wydatki (tylko wydane) dzień po dniu
+export function spendByDay(expenses) {
+  const m = new Map();
+  for (const e of expenses) if (e.status === 'spent' && e.spent_on) m.set(e.spent_on, (m.get(e.spent_on) || 0) + cents(e.amount_pln));
+  return [...m].sort((a, b) => a[0].localeCompare(b[0])).map(([day, c]) => ({ day, total: fromCents(c) }));
+}

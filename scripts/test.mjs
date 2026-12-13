@@ -163,4 +163,32 @@ t('pliki biletów', () => {
   assert.equal(L.guessMime('a.pdf', 'application/pdf'), 'application/pdf');
 });
 
+t('buildDay', () => {
+  const d = '2027-05-12';
+  const e = L.buildDay(d, {
+    places: [{ id: 'p1', day: d, start_time: '10:00:00', name: 'Knossos' }, { id: 'p2', day: d, start_time: null, name: 'Plaża' }, { id: 'p3', day: '2027-05-13' }],
+    tickets: [{ id: 't1', valid_on: d, at_time: '09:30', title: 'Bilet' }],
+    plan: [{ id: 'x1', day: d, at_time: '08:00:00', title: 'Śniadanie' }, { id: 'x2', day: d, at_time: null, title: 'Zakupy' }],
+    todos: [{ id: 'd1', due_on: d, done: false }, { id: 'd2', due_on: d, done: true }],
+  });
+  assert.deepEqual(e.map(x => x.ref.id), ['x1', 't1', 'p1', 'x2', 'p2', 'd1']);
+  assert.equal(e[0].time, '08:00');
+  assert.equal(L.defaultDay(['2027-05-10', '2027-05-11'], new Date(2027, 4, 11)), '2027-05-11');
+  assert.equal(L.defaultDay(['2027-05-10'], new Date(2026, 11, 1)), '2027-05-10');
+});
+t('pogoda', () => {
+  assert.equal(L.weatherInfo(0).icon, '☀️'); assert.equal(L.weatherInfo(95).text, 'Burza'); assert.equal(L.weatherInfo(999).icon, '🌡️');
+  const f = L.forecastByDay({ time: ['2027-05-10'], weather_code: [2], temperature_2m_max: [24.6], temperature_2m_min: [15.2], precipitation_probability_max: [10] });
+  assert.deepEqual(f['2027-05-10'], { code: 2, max: 25, min: 15, rain: 10 });
+  assert.deepEqual(L.lastYearSummary({ temperature_2m_max: [24, 26], temperature_2m_min: [14, 16], precipitation_sum: [0, 3.2] }), { max: 25, min: 15, rainyDays: 1, days: 2 });
+  assert.equal(L.shiftYear('2027-05-10'), '2026-05-10');
+});
+t('eksport CSV', () => {
+  const csv = L.expensesCsv([{ spent_on: '2027-05-11', title: 'Prom; "Anek"', category_id: 'c1', status: 'spent', amount: 180, currency: 'EUR', fx_rate: 4.45, amount_pln: 801, paid_by: 'm1',
+    expense_shares: [{ member_id: 'm1', amount_pln: 400.5 }, { member_id: 'm2', amount_pln: 400.5 }] }], { categories: [{ id: 'c1', name: 'Transport' }], members: [{ id: 'm1', display_name: 'Ala' }, { id: 'm2', display_name: 'Bartek' }] });
+  assert.ok(csv.startsWith('﻿Data;Za co;Kategoria'));
+  assert.ok(csv.includes('2027-05-11;"Prom; ""Anek""";Transport;wydany;180,00;EUR;4,45;801,00;Ala;400,50;400,50'));
+  assert.deepEqual(L.spendByDay([{ status: 'spent', spent_on: '2027-05-11', amount_pln: 10.1 }, { status: 'spent', spent_on: '2027-05-11', amount_pln: 0.2 }, { status: 'planned', spent_on: '2027-05-11', amount_pln: 99 }]), [{ day: '2027-05-11', total: 10.3 }]);
+});
+
 console.log(`logic: ${n} testów OK`);

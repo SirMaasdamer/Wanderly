@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- Polityka bezpieczeństwa: kod tylko z tej strony (biblioteki leżą w vendor/), połączenia tylko z bazą Supabase.
      GitHub Pages nie pozwala ustawić nagłówków, dlatego meta. Ramki blokuje theme.js. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://basemaps.cartocdn.com https://tile.openstreetmap.org; font-src 'self' data:; worker-src 'self'; connect-src 'self' https://kgooatbwgpnfabrmuwzl.supabase.co wss://kgooatbwgpnfabrmuwzl.supabase.co; object-src 'none'; frame-src blob:; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://basemaps.cartocdn.com https://tile.openstreetmap.org; font-src 'self' data:; worker-src 'self'; connect-src 'self' https://kgooatbwgpnfabrmuwzl.supabase.co wss://kgooatbwgpnfabrmuwzl.supabase.co https://api.open-meteo.com https://archive-api.open-meteo.com; object-src 'none'; frame-src blob:; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>Wanderly</title>
@@ -356,6 +356,70 @@ details.alt[open] summary{margin-bottom:10px}
 .viewer-body .pdf-full{position:absolute;bottom:calc(14px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);width:auto}
 .viewer-body .empty{color:#cfe0e8}
 .viewer-body .empty b{color:#fff}
+
+/* plan dnia */
+.plan-card .wx-pill{margin:6px 0 2px}
+.wx-pill{display:inline-flex;gap:4px;align-items:center;background:var(--soft);color:var(--soft-ink);border-radius:99px;padding:4px 10px;font-size:13px;font-weight:700;white-space:nowrap}
+.tl-list{display:flex;flex-direction:column}
+.tl{display:grid;grid-template-columns:46px 34px 1fr;gap:10px;align-items:center;text-align:left;background:none;border:0;border-top:1px solid var(--line);padding:9px 0;width:100%}
+.tl:first-child{border-top:0}
+.tl.c{padding:6px 0}
+.tl-time{font-weight:800;font-size:13.5px;font-variant-numeric:tabular-nums;color:var(--accent)}
+.tl-ico{width:34px;height:34px;border-radius:11px;background:var(--sunk);display:grid;place-items:center;font-size:17px}
+.tl-ico.kind-dot{border-radius:50%;width:34px;height:34px;font-size:16px}
+.tl-mid{min-width:0}
+.tl-mid b{display:block;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tl-mid span{font-size:12.5px;color:var(--muted)}
+.tl.done .tl-mid b{text-decoration:line-through;color:var(--muted)}
+.day-strip{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 6px;scrollbar-width:none}
+.day-strip::-webkit-scrollbar{display:none}
+.day-strip button{flex:none;position:relative;border:1.5px solid var(--line);background:var(--surface);border-radius:14px;padding:8px 12px;text-align:center;min-width:72px}
+.day-strip button small{display:block;font-size:11px;color:var(--muted);font-weight:700}
+.day-strip button b{font-size:14px}
+.day-strip button i{position:absolute;right:-4px;top:-6px;background:var(--coral);color:#fff;font-style:normal;font-size:10.5px;font-weight:800;border-radius:9px;min-width:18px;height:18px;line-height:18px;padding:0 4px}
+.day-strip button[aria-pressed=true]{background:var(--sea-2);border-color:var(--sea-2);color:#fff}
+.day-strip button[aria-pressed=true] small{color:rgba(255,255,255,.8)}
+.day-strip button.today{border-color:var(--coral)}
+.dash-links .btn{font-size:14px;padding:12px 8px}
+/* pogoda */
+.wx .card-h small{font-weight:700;color:var(--muted);font-size:12px}
+.wx-row{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.wx-row::-webkit-scrollbar{display:none}
+.wx-day{flex:none;min-width:52px;text-align:center;background:var(--sunk);border-radius:12px;padding:6px 4px;display:flex;flex-direction:column;gap:1px}
+.wx-day.today{background:var(--soft);outline:1.5px solid var(--accent)}
+.wx-day span{font-size:22px}
+.wx-day small{font-size:11px;color:var(--muted);font-weight:700}
+.wx-day em{font-style:normal;font-size:10.5px;color:var(--sea-2);font-weight:700}
+.wx-ly{margin:0 0 6px}
+/* paragony */
+.file-drop.small{padding:11px;font-size:14px}
+.receipt-row{display:flex;align-items:center;gap:10px}
+.amt small{font-size:12px}
+/* szablony */
+.tpl-list{display:flex;flex-direction:column;margin-bottom:12px}
+.tpl-items{max-height:52vh;overflow:auto}
+/* podsumowanie */
+.sum-table{width:100%;border-collapse:collapse;font-size:14px}
+.sum-table th{font-size:11.5px;color:var(--muted);text-align:right;font-weight:700;padding:4px}
+.sum-table td{padding:7px 4px;border-top:1px solid var(--line);text-align:right}
+.sum-table td:first-child{text-align:left;font-weight:700}
+.sum-table .pos{color:var(--good);font-weight:800}.sum-table .neg{color:var(--danger);font-weight:800}
+.day-bars{display:flex;align-items:flex-end;gap:4px;height:120px}
+.day-bars div{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:3px;min-width:0}
+.day-bars i{width:100%;max-width:26px;background:linear-gradient(180deg,var(--accent),var(--sea-2));border-radius:6px 6px 2px 2px}
+.day-bars small{font-size:10px;color:var(--muted)}
+/* ściągawka */
+.cc{display:flex;flex-direction:column;gap:2px}
+.cc-row{display:flex;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.cc-row:first-child{border-top:0}
+.cc-row span{font-size:22px;width:30px;text-align:center}
+.cc-row small{display:block;font-size:11.5px;color:var(--muted);font-weight:800;text-transform:uppercase;letter-spacing:.05em}
+.cc-row b{font-weight:600}
+.phrases{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.phrases div{background:var(--sunk);border-radius:12px;padding:8px 10px}
+.phrases small{display:block;font-size:11.5px;color:var(--muted);font-weight:700}
+.phrases b{display:block}
+.phrases span{font-size:12.5px;color:var(--muted)}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom,0px));z-index:30;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:700;font-size:14px;max-width:90vw}
 .offline{background:var(--warn);color:#fff;text-align:center;font-size:12.5px;font-weight:700;padding:4px}
 </style>

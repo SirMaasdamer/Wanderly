@@ -1,6 +1,10 @@
 // Wanderly: aplikacja (PWA). Widoki są renderowane jako HTML z ucieczką tekstu (esc), zdarzenia przez data-act.
 import { createClient } from './vendor/supabase/supabase.mjs';
 import { createMap } from './map.js';
+import { mutate, flush, banner, queued, isNetworkError } from './offline.js';
+import { paintPlan, planCard, planActions, planForms } from './plan.js';
+import { loadWeather, weatherCard } from './weather.js';
+import { paintSummary, paintCountry, extraActions, extraForms, attachReceipt, receiptField } from './extras.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
   safeFileName, fileKind, fmtSize, guessMime, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
 
@@ -22,7 +26,7 @@ const sb = createClient(CFG.url, CFG.key, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit', storageKey: 'wly-auth' },
 });
 
-const S = { session: null, profile: null, trips: null, trip: null, members: [], cats: [], expenses: [], settlements: [], items: [], places: [], tickets: [], offline: new Set(), map: null, mapView: null,
+const S = { session: null, profile: null, trips: null, trip: null, members: [], cats: [], expenses: [], settlements: [], items: [], places: [], tickets: [], plan: [], weather: null, offline: new Set(), map: null, mapView: null,
   authMode: 'login', authMsg: null, channel: null, channelTrip: null, dirty: false, costFilter: 'all', listKind: 'pack' };
 const $ = sel => document.querySelector(sel);
 const me = () => S.session?.user?.id;
@@ -48,7 +52,7 @@ function toast(msg, ms = 2600) {
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 function route() {
   const h = decodeURIComponent(location.hash.replace(/^#/, ''));
-  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|miejsca|ekipa|bilety))?$/.exec(h);
+  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|miejsca|ekipa|bilety|plan|podsumowanie|kraj))?$/.exec(h);
   if (m) return { name: 'trip', id: m[1], tab: m[2] || 'pulpit' };
   if (['nowy', 'konto', 'zaproszenie', 'nowe-haslo'].includes(h)) return { name: h };
   return { name: 'home' };
@@ -80,11 +84,12 @@ async function loadProfile() {
 async function loadTrips() {
   const { data, error } = await sb.from('trips')
     .select('id, name, destination, start_date, end_date, budget, created_at, trip_members(id, user_id, display_name, role)');
-  if (error) { if (!navigator.onLine) { S.trips = LS.get('trips', []); return; } throw error; }
+  if (error) { if (!navigator.onLine || isNetworkError(error)) { S.trips = LS.get('trips', []); return; } throw error; }
   S.trips = data; LS.set('trips', data);
 }
 async function loadTrip(id) {
-  const [t, m, c, e, st, li, pl, tk] = await Promise.all([
+  if (navigator.onLine && queued().length) await flush();
+  const [t, m, c, e, st, li, pl, tk, pi] = await Promise.all([
     sb.from('trips').select('*').eq('id', id).maybeSingle(),
     sb.from('trip_members').select('id, user_id, display_name, role, created_at').eq('trip_id', id).order('created_at'),
     sb.from('categories').select('id, name, icon, position').eq('trip_id', id).order('position'),
@@ -93,17 +98,23 @@ async function loadTrip(id) {
     sb.from('list_items').select('*').eq('trip_id', id).order('position').order('created_at'),
     sb.from('places').select('*').eq('trip_id', id).order('day', { nullsFirst: false }).order('created_at'),
     sb.from('tickets').select('*').eq('trip_id', id).order('valid_on', { nullsFirst: false }).order('created_at'),
+    sb.from('plan_items').select('*').eq('trip_id', id).order('day').order('at_time', { nullsFirst: false }),
   ]);
-  const err = [t, m, c, e, st, li, pl, tk].find(x => x.error)?.error;
+  const err = [t, m, c, e, st, li, pl, tk, pi].find(x => x.error)?.error;
   if (err) {
     const cached = LS.get('trip_' + id);
-    if (!navigator.onLine && cached) { Object.assign(S, cached); return; }
+    if ((!navigator.onLine || isNetworkError(err)) && cached) { Object.assign(S, cached); await refreshOffline(); return; }
     throw err;
   }
-  S.trip = t.data; S.members = m.data || []; S.cats = c.data || []; S.expenses = e.data || []; S.settlements = st.data || []; S.items = li.data || []; S.places = pl.data || []; S.tickets = tk.data || [];
+  S.trip = t.data; S.members = m.data || []; S.cats = c.data || []; S.expenses = e.data || []; S.settlements = st.data || []; S.items = li.data || []; S.places = pl.data || []; S.tickets = tk.data || []; S.plan = pi.data || [];
   await refreshOffline();
-  if (S.trip) LS.set('trip_' + id, { trip: S.trip, members: S.members, cats: S.cats, expenses: S.expenses, settlements: S.settlements, items: S.items, places: S.places, tickets: S.tickets });
+  cacheTrip();
   watchTrip(id);
+}
+// Kopia wyjazdu w telefonie (tryb offline); po zmianach zapisanych w kolejce aktualizujemy ją od razu
+function cacheTrip() {
+  if (S.trip) LS.set('trip_' + S.trip.id, { trip: S.trip, members: S.members, cats: S.cats, expenses: S.expenses, settlements: S.settlements,
+    items: S.items, places: S.places, tickets: S.tickets, plan: S.plan });
 }
 // Zmiany na żywo: gdy ktoś z ekipy coś zmieni, odświeżamy widok (chyba że właśnie coś wpisujesz).
 function watchTrip(id) {
@@ -119,6 +130,7 @@ function watchTrip(id) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'list_items', filter: `trip_id=eq.${id}` }, onRemote)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'places', filter: `trip_id=eq.${id}` }, onRemote)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets', filter: `trip_id=eq.${id}` }, onRemote)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'plan_items', filter: `trip_id=eq.${id}` }, onRemote)
     .subscribe();
 }
 let remoteTimer;
@@ -264,6 +276,9 @@ function paintTrip(r) {
   if (r.tab === 'listy') return paintLists();
   if (r.tab === 'miejsca') return paintPlaces();
   if (r.tab === 'bilety') return paintTickets();
+  if (r.tab === 'plan') return paintPlan();
+  if (r.tab === 'podsumowanie') return paintSummary();
+  if (r.tab === 'kraj') return paintCountry();
 }
 // ----- pomocnicze do kosztów -----
 const CAT_ICON = { car: '🚗', bed: '🛏️', food: '🍽️', ticket: '🎟️', dots: '•' };
@@ -289,6 +304,8 @@ function paintDashboard() {
         ${isOrganizer() ? '<button class="pill edit" data-act="edit-trip">Edytuj</button>' : ''}
       </div>
     </section>
+    ${planCard()}
+    <div id="wx-slot">${weatherCard()}</div>
     <div class="stats">
       <div class="stat"><small>Budżet</small><strong>${t.budget != null ? money(t.budget) : '—'}</strong></div>
       <div class="stat"><small>Zostaje w budżecie</small><strong class="${sum.left != null && sum.left < 0 ? 'neg' : ''}">${sum.left != null ? money(sum.left) : '—'}</strong></div>
@@ -304,7 +321,10 @@ function paintDashboard() {
       ${todos.map(itemRow).join('')}</div>` : ''}
     ${n === 1 ? `<div class="card"><b>Zaproś ekipę</b><p class="sub" style="margin:4px 0 12px">Wyślij link znajomym, z którymi jedziesz. Każdy zobaczy ten sam wyjazd.</p>
       <button class="btn" data-act="invite">Zaproś do wyjazdu</button></div>` : ''}
+    <div class="row2 dash-links"><button class="btn ghost" data-act="go" data-to="#w/${t.id}/podsumowanie">📊 Podsumowanie</button>
+      <button class="btn ghost" data-act="go" data-to="#w/${t.id}/kraj">🧭 Ściągawka</button></div>
     <button class="fab" data-act="expense">+ Wydatek</button>`;
+  loadWeather().then(() => { const slot = $('#wx-slot'); if (slot) slot.innerHTML = weatherCard(); }).catch(() => {});
 }
 
 function ticketsCard() {
@@ -338,7 +358,7 @@ function expenseRow(e) {
   return `<button class="row-item" data-act="expense" data-id="${e.id}">
     <span class="mid"><b>${esc(e.title)}</b><span>${esc(meta)}</span></span>
     <span class="amt"><b>${money(e.amount_pln)}</b>${e.currency !== 'PLN' ? `<small>${esc(fmtMoney(e.amount, e.currency))}</small>` : ''}
-      ${e.status === 'planned' ? '<em class="badge">plan</em>' : ''}</span></button>`;
+      ${e.status === 'planned' ? '<em class="badge">plan</em>' : ''}${e.receipt_path ? '<small>🧾</small>' : ''}</span></button>`;
 }
 
 function paintCrew() {
@@ -401,6 +421,7 @@ function paintLists() {
         <div class="row2"><select class="i" name="category">${PACK_CATS.map(c => `<option>${c}</option>`).join('')}</select>
           <select class="i" name="scope"><option value="shared">Wspólne</option><option value="mine">Moje</option></select></div>
         <button class="btn small" type="submit">Dodaj</button></form>
+      <button class="btn ghost" data-act="tpl-open">📋 Szablony list</button>
       ${block('Wspólne', shared, 'Rzeczy dla całej ekipy, np. namiot, kuchenka, apteczka. Przypisz, kto co bierze.')}
       ${block('Moje', mine, 'Twoja osobista lista. Widzisz ją tylko Ty.')}`;
   } else {
@@ -513,6 +534,7 @@ function openExpense(id, preset = {}) {
         <input class="i mini" name="c_${m.id}" inputmode="decimal" ${custom ? '' : 'hidden'} value="${custom && shares.has(m.id) ? esc(String(Math.round(shares.get(m.id) / (e.fx_rate || 1) * 100) / 100).replace('.', ',')) : ''}" aria-label="Kwota dla ${esc(m.display_name)}"><em data-share="${m.id}"></em></label>`).join('')}
       <label class="toggle"><input type="checkbox" name="custom" ${custom ? 'checked' : ''}> Kwoty ręcznie zamiast po równo</label></fieldset>
     <div class="total" data-total></div>
+    ${receiptField(e)}
     <div class="err" data-err role="alert"></div>
     <button class="btn" type="submit">Zapisz</button>
     ${e ? '<button class="btn danger" type="button" data-act="expense-delete">Usuń koszt</button>' : ''}
@@ -549,7 +571,13 @@ function expenseLive(f, first = false, changed = '') {
       const { data, error } = await sb.rpc('fx_rate', { p_currency: v.cur, p_date: v.d.get('date') || null });
       if (seq !== fxSeq || !f.isConnected) return;
       const r = data?.[0];
-      if (error || !r) { f.querySelector('[data-fx-note]').textContent = 'Nie udało się pobrać kursu. Wpisz go ręcznie.'; return; }
+      if (error || !r) {
+        const last = LS.get('fx_' + v.cur);
+        if (last && !rateIn.dataset.manual && !rateIn.value) { rateIn.value = String(last).replace('.', ','); expenseLive(f); }
+        f.querySelector('[data-fx-note]').textContent = last ? 'Brak połączenia: wpisałem ostatni znany kurs. Możesz go poprawić.' : 'Nie udało się pobrać kursu. Wpisz go ręcznie.';
+        return;
+      }
+      LS.set('fx_' + v.cur, r.rate);
       if (!rateIn.dataset.manual) rateIn.value = String(r.rate).replace('.', ',');
       f.querySelector('[data-fx-note]').textContent = `Kurs średni NBP z ${shortDate(r.effective_on)}.`;
       expenseLive(f);
@@ -726,8 +754,9 @@ function openPlaceForm(id, preset = {}) {
     <label class="f">Nazwa<input class="i" name="name" maxlength="120" required value="${esc(p?.name || '')}" placeholder="np. Pałac w Knossos"></label>
     <div class="kind-pick" role="radiogroup" aria-label="Rodzaj">${Object.entries(KINDS).map(([k, [i, l]]) =>
       `<label data-kind="${k}"><input type="radio" name="kind" value="${k}" ${k === (p?.kind || 'sight') ? 'checked' : ''}><span>${i}</span>${l}</label>`).join('')}</div>
-    <label class="f">Dzień${days.length ? `<select class="i" name="day"><option value="">Bez dnia</option>${days.map((d, i) => `<option value="${d}" ${selDay === d ? 'selected' : ''}>Dzień ${i + 1} (${shortDate(d)})</option>`).join('')}</select>`
+    <div class="row2"><label class="f">Dzień${days.length ? `<select class="i" name="day"><option value="">Bez dnia</option>${days.map((d, i) => `<option value="${d}" ${selDay === d ? 'selected' : ''}>Dzień ${i + 1} (${shortDate(d)})</option>`).join('')}</select>`
       : `<input class="i" name="day" type="date" value="${esc(selDay)}">`}</label>
+      <label class="f">Godzina<input class="i" name="start_time" type="time" value="${esc((p?.start_time || '').slice(0, 5))}"></label></div>
     <label class="f">Notatka<input class="i" name="note" maxlength="1000" value="${esc(p?.note || '')}" placeholder="np. bilety online, wejście do 17:00"></label>
     <label class="f">Inny link (strona, bilety)<input class="i" name="url2" type="url" inputmode="url" value="${esc(p?.url && !isGoogleMaps(p.url) ? p.url : '')}" placeholder="https://…"></label>
     <details class="alt"><summary>Nie masz linku? Szukaj po nazwie</summary>
@@ -953,7 +982,9 @@ function openTicketForm(id, preset = {}) {
     <div class="row2">
       <label class="f">Dzień${days.length ? `<select class="i" name="valid_on"><option value="">Bez daty</option>${days.map((d, i) => `<option value="${d}" ${selDay === d ? 'selected' : ''}>Dzień ${i + 1} (${shortDate(d)})</option>`).join('')}</select>`
         : `<input class="i" name="valid_on" type="date" value="${esc(selDay)}">`}</label>
-      <label class="f">Miejsce<select class="i" name="place_id"><option value="">Ogólny</option>${S.places.map(p => `<option value="${p.id}" ${selPlace === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>
+      <label class="f">Godzina<input class="i" name="at_time" type="time" value="${esc((t?.at_time || '').slice(0, 5))}"></label></div>
+    <div class="row2"><label class="f">Miejsce<select class="i" name="place_id"><option value="">Ogólny</option>${S.places.map(p => `<option value="${p.id}" ${selPlace === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <span></span></div>
     <label class="f">Notatka<input class="i" name="note" maxlength="1000" value="${esc(t?.note || '')}" placeholder="np. odprawa 2 h przed, miejsce 14A"></label>
     ${!t || t.created_by === me() ? `<label class="toggle"><input type="checkbox" name="private" ${t?.is_private ? 'checked' : ''}> Tylko dla mnie (np. paszport, ubezpieczenie)</label>` : ''}
     <div class="err" data-err role="alert"></div>
@@ -1081,9 +1112,10 @@ const actions = {
   },
   'place-visited': async el => {
     const p = S.places.find(x => x.id === el.dataset.id); if (!p) return;
-    const { error } = await sb.from('places').update({ visited: !p.visited }).eq('id', p.id);
-    if (error) return toast(authError(error));
     p.visited = !p.visited;
+    const r = await mutate({ op: 'update', table: 'places', match: { id: p.id }, values: { visited: p.visited } });
+    if (r.error) { p.visited = !p.visited; return; }
+    cacheTrip();
     if (el.dataset.close) { S.dirty = false; closeSheet(); toast(p.visited ? 'Zaliczone!' : 'Cofnięto'); }
     repaint();
   },
@@ -1106,9 +1138,11 @@ const actions = {
   'expense-delete': async el => {
     if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno usunąć?'; return; }
     const id = el.closest('form').dataset.id;
-    const { error } = await sb.from('expenses').delete().eq('id', id);
-    if (error) return toast(authError(error));
-    await loadTrip(S.trip.id); S.dirty = false; closeSheet(); repaint(); toast('Usunięto');
+    const r = await mutate({ op: 'delete', table: 'expenses', match: { id } });
+    if (r.error) return;
+    S.expenses = S.expenses.filter(x => x.id !== id); cacheTrip();
+    if (r.ok) await loadTrip(S.trip.id);
+    S.dirty = false; closeSheet(); repaint(); toast('Usunięto');
   },
   'cost-filter': el => { S.costFilter = el.dataset.v; paintCosts(); },
   'fuel': () => openFuel(),
@@ -1117,28 +1151,29 @@ const actions = {
   'item-toggle': async el => {
     const i = S.items.find(x => x.id === el.dataset.id); if (!i) return;
     i.done = !i.done; repaint();
-    const { error } = await sb.from('list_items').update({ done: i.done }).eq('id', i.id);
-    if (error) { i.done = !i.done; repaint(); toast(authError(error)); }
+    const r = await mutate({ op: 'update', table: 'list_items', match: { id: i.id }, values: { done: i.done } });
+    if (r.error) { i.done = !i.done; repaint(); } else cacheTrip();
   },
   'item-edit': el => openItem(el.dataset.id),
   'item-delete': async el => {
-    const { error } = await sb.from('list_items').delete().eq('id', el.dataset.id);
-    if (error) return toast(authError(error));
-    S.items = S.items.filter(x => x.id !== el.dataset.id); S.dirty = false; closeSheet(); repaint();
+    const r = await mutate({ op: 'delete', table: 'list_items', match: { id: el.dataset.id } });
+    if (r.error) return;
+    S.items = S.items.filter(x => x.id !== el.dataset.id); cacheTrip(); S.dirty = false; closeSheet(); repaint();
   },
   'item-cost': el => {
     const i = S.items.find(x => x.id === el.dataset.id); if (!i) return;
     openExpense(null, { title: i.title, item: i.id, status: 'spent' });
   },
   'settle': async el => {
-    const { error } = await sb.from('settlements').insert({ trip_id: S.trip.id, from_member: el.dataset.from, to_member: el.dataset.to, amount_pln: Number(el.dataset.amount) });
-    if (error) return toast(authError(error));
-    await loadTrip(S.trip.id); paintCrew(); toast('Zapisano spłatę');
+    const row = { id: crypto.randomUUID(), trip_id: S.trip.id, from_member: el.dataset.from, to_member: el.dataset.to, amount_pln: Number(el.dataset.amount), created_at: new Date().toISOString() };
+    const r = await mutate({ op: 'insert', table: 'settlements', values: row });
+    if (r.error) return;
+    S.settlements.push(row); cacheTrip(); paintCrew(); toast('Zapisano spłatę');
   },
   'unsettle': async el => {
-    const { error } = await sb.from('settlements').delete().eq('id', el.dataset.id);
-    if (error) return toast(authError(error));
-    await loadTrip(S.trip.id); paintCrew();
+    const r = await mutate({ op: 'delete', table: 'settlements', match: { id: el.dataset.id } });
+    if (r.error) return;
+    S.settlements = S.settlements.filter(x => x.id !== el.dataset.id); cacheTrip(); paintCrew();
   },
   'go': el => go(el.dataset.to),
   'reload': () => location.reload(),
@@ -1195,6 +1230,7 @@ const actions = {
   'decline': () => { LS.del('invite'); go('#'); },
 };
 
+Object.assign(actions, planActions, extraActions);
 const forms = {
   async ticket(f, btn) {
     const d = new FormData(f), err = f.querySelector('[data-err]'), fail = m => { err.textContent = m; busy(btn, false); };
@@ -1202,7 +1238,7 @@ const forms = {
     if (!title) return fail('Podaj nazwę, np. „Prom Pireus – Chania”.');
     let url = String(d.get('url') || '').trim(); if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
     const row = { title, kind: d.get('kind') || 'ticket', code: String(d.get('code') || '').trim() || null, url: url || null,
-      note: String(d.get('note') || '').trim() || null, valid_on: d.get('valid_on') || null, place_id: d.get('place_id') || null };
+      note: String(d.get('note') || '').trim() || null, valid_on: d.get('valid_on') || null, place_id: d.get('place_id') || null, at_time: d.get('at_time') || null };
     if (d.has('private') || !f.dataset.id) row.is_private = d.get('private') === 'on';
     if (f.dataset.id) {
       const { error } = await sb.from('tickets').update(row).eq('id', f.dataset.id);
@@ -1253,7 +1289,7 @@ const forms = {
     let lat = d.get('lat') ? Number(d.get('lat')) : null, lng = d.get('lng') ? Number(d.get('lng')) : null;
     if (lat == null && url) { const c = parseCoords(url); if (c) ({ lat, lng } = c); }
     const row = { name, kind: d.get('kind') || 'sight', lat, lng, address: d.get('address') || null, url: url || null,
-      note: String(d.get('note') || '').trim() || null, day: d.get('day') || null };
+      note: String(d.get('note') || '').trim() || null, day: d.get('day') || null, start_time: d.get('start_time') || null };
     const q = f.dataset.id ? sb.from('places').update(row).eq('id', f.dataset.id) : sb.from('places').insert({ ...row, trip_id: S.trip.id });
     const { error } = await q;
     if (error) { err.textContent = authError(error); return busy(btn, false); }
@@ -1274,15 +1310,24 @@ const forms = {
       if (sum !== cents(v.amount)) return fail(`Kwoty osób dają ${fmtMoney(sum / 100, v.cur)}, a koszt to ${fmtMoney(v.amount, v.cur)}.`);
       shares = splitCustom(v.total, entries, v.rate);
     } else shares = splitEqual(v.total, v.ids);
-    const status = v.d.get('status');
-    const { error } = await sb.rpc('save_expense', {
-      p_id: f.dataset.id || null, p_trip: S.trip.id, p_title: title, p_amount: v.amount, p_currency: v.cur, p_fx_rate: v.rate,
+    const status = v.d.get('status'), id = f.dataset.id || crypto.randomUUID();
+    const args = { p_id: f.dataset.id || null, p_trip: S.trip.id, p_title: title, p_amount: v.amount, p_currency: v.cur, p_fx_rate: v.rate,
       p_status: status, p_category: v.d.get('category') || null, p_paid_by: v.d.get('paid_by') || null,
-      p_spent_on: v.d.get('date') || null, p_note: null, p_shares: shares });
-    if (error) return fail(authError(error));
+      p_spent_on: v.d.get('date') || null, p_note: null, p_shares: shares, p_new_id: f.dataset.id ? null : id };
+    const r = await mutate({ op: 'rpc', rpc: 'save_expense', args });
+    if (r.error) return fail(authError(r.error));
     LS.set('cur_' + S.trip.id, v.cur); if (v.d.get('category')) LS.set('cat_' + S.trip.id, v.d.get('category'));
-    if (f.dataset.item) await sb.from('list_items').update({ done: true }).eq('id', f.dataset.item);
-    await loadTrip(S.trip.id); S.dirty = false; closeSheet(); repaint(); toast(f.dataset.id ? 'Zapisano' : 'Dodano koszt');
+    if (v.cur !== 'PLN') LS.set('fx_' + v.cur, v.rate);
+    // od razu w telefonie (offline też), potem dociągnięcie z bazy
+    const local = { ...(S.expenses.find(x => x.id === id) || { created_at: new Date().toISOString() }), id, trip_id: S.trip.id, title, amount: v.amount,
+      currency: v.cur, fx_rate: v.rate, amount_pln: v.total, status, category_id: args.p_category, paid_by: args.p_paid_by, spent_on: args.p_spent_on, expense_shares: shares };
+    S.expenses = [local, ...S.expenses.filter(x => x.id !== id)];
+    const file = f.receipt?.files?.[0];
+    if (file && r.ok) { btn.textContent = 'Wysyłam paragon…'; await attachReceipt(id, file).catch(e => toast('Paragon: ' + authError(e))); }
+    else if (file) toast('Paragon dodasz, gdy wróci internet.');
+    if (f.dataset.item) { const it = S.items.find(x => x.id === f.dataset.item); if (it) it.done = true; await mutate({ op: 'update', table: 'list_items', match: { id: f.dataset.item }, values: { done: true } }); }
+    if (r.ok) await loadTrip(S.trip.id); else cacheTrip();
+    S.dirty = false; closeSheet(); repaint(); toast(r.queued ? 'Zapisano w telefonie, wyślę po powrocie internetu' : f.dataset.id ? 'Zapisano' : 'Dodano koszt');
   },
   async fuel(f, btn) {
     const v = readFuel(f), err = f.querySelector('[data-err]');
@@ -1291,22 +1336,25 @@ const forms = {
     LS.set('fuel', { km: f.km.value, per100: f.per100.value, price: f.price.value, round: v.round });
     const r = fuelCost({ km: v.km, per100: v.per100, price: v.price, roundTrip: v.round });
     const transport = S.cats.find(c => c.icon === 'car')?.id || null;
-    const { error } = await sb.rpc('save_expense', {
-      p_id: null, p_trip: S.trip.id, p_title: `Paliwo: ${r.dist.toLocaleString('pl-PL')} km`, p_amount: r.cost, p_currency: 'PLN', p_fx_rate: 1,
+    const id = crypto.randomUUID(), shares = splitEqual(r.cost, v.ids), title = `Paliwo: ${r.dist.toLocaleString('pl-PL')} km`;
+    const res = await mutate({ op: 'rpc', rpc: 'save_expense', args: {
+      p_id: null, p_trip: S.trip.id, p_title: title, p_amount: r.cost, p_currency: 'PLN', p_fx_rate: 1,
       p_status: 'planned', p_category: transport, p_paid_by: null, p_spent_on: null,
-      p_note: `${String(v.per100).replace('.', ',')} l/100 km, ${String(v.price).replace('.', ',')} zł/l`, p_shares: splitEqual(r.cost, v.ids) });
-    if (error) { err.textContent = authError(error); return busy(btn, false); }
-    await loadTrip(S.trip.id); S.dirty = false; closeSheet(); repaint(); toast('Dodano paliwo do kosztów');
+      p_note: `${String(v.per100).replace('.', ',')} l/100 km, ${String(v.price).replace('.', ',')} zł/l`, p_shares: shares, p_new_id: id } });
+    if (res.error) { err.textContent = authError(res.error); return busy(btn, false); }
+    S.expenses.unshift({ id, trip_id: S.trip.id, title, amount: r.cost, currency: 'PLN', fx_rate: 1, amount_pln: r.cost, status: 'planned', category_id: transport, expense_shares: shares, created_at: new Date().toISOString() });
+    if (res.ok) await loadTrip(S.trip.id); else cacheTrip();
+    S.dirty = false; closeSheet(); repaint(); toast('Dodano paliwo do kosztów');
   },
   async item(f, btn) {
     const d = new FormData(f), title = String(d.get('title') || '').trim(), kind = f.dataset.kind;
     if (!title) return busy(btn, false);
-    const row = { trip_id: S.trip.id, kind, title, position: S.items.length };
+    const row = { id: crypto.randomUUID(), trip_id: S.trip.id, kind, title, position: S.items.length, done: false, created_at: new Date().toISOString() };
     if (kind === 'pack') { row.category = d.get('category'); if (d.get('scope') === 'mine') row.owner_member = myMember()?.id; }
     else { row.assignee_member = d.get('assignee') || null; row.due_on = d.get('due') || null; }
-    const { data, error } = await sb.from('list_items').insert(row).select().single();
-    if (error) { busy(btn, false); return toast(authError(error)); }
-    S.items.push(data); paintLists();
+    const r = await mutate({ op: 'insert', table: 'list_items', values: row });
+    if (r.error) return busy(btn, false);
+    S.items.push(row); cacheTrip(); paintLists();
     const nf = document.querySelector(`form[data-form=item][data-kind=${kind}]`);
     if (nf) { if (kind === 'pack') { nf.category.value = row.category; nf.scope.value = d.get('scope'); } nf.title.focus(); }
   },
@@ -1316,9 +1364,9 @@ const forms = {
     if (d.has('category')) upd.category = d.get('category');
     if (d.has('assignee')) upd.assignee_member = d.get('assignee') || null;
     if (d.has('due')) upd.due_on = d.get('due') || null;
-    const { error } = await sb.from('list_items').update(upd).eq('id', f.dataset.id);
-    if (error) { busy(btn, false); return toast(authError(error)); }
-    Object.assign(S.items.find(x => x.id === f.dataset.id), upd); S.dirty = false; closeSheet(); repaint();
+    const r = await mutate({ op: 'update', table: 'list_items', match: { id: f.dataset.id }, values: upd });
+    if (r.error) return busy(btn, false);
+    Object.assign(S.items.find(x => x.id === f.dataset.id), upd); cacheTrip(); S.dirty = false; closeSheet(); repaint();
   },
   async auth(f, btn) {
     const d = Object.fromEntries(new FormData(f)), m = S.authMode;
@@ -1373,6 +1421,7 @@ const forms = {
   },
 };
 
+Object.assign(forms, planForms, extraForms);
 document.addEventListener('click', ev => {
   const el = ev.target.closest('[data-act]');
   if (!el || !actions[el.dataset.act]) return;
@@ -1390,8 +1439,12 @@ document.addEventListener('submit', ev => {
   Promise.resolve(forms[f.dataset.form](f, btn)).catch(e => { console.error(e); busy(btn, false); toast(authError(e)); });
 });
 window.addEventListener('hashchange', () => { $('#layer').innerHTML = ''; render(); });
-const online = () => { $('#offline').hidden = navigator.onLine; };
-window.addEventListener('online', online); window.addEventListener('offline', online); online();
+const online = async () => {
+  banner();
+  if (navigator.onLine && queued().length && S.session) { await flush(); const r = route(); if (r.name === 'trip' && S.trip) { try { await loadTrip(S.trip.id); } catch {} if (!$('#layer').innerHTML) paintTrip(r); } }
+};
+window.addEventListener('online', online); window.addEventListener('offline', online);
+setTimeout(online, 1500);
 
 // ===================== Start =====================
 sb.auth.onAuthStateChange((event, session) => {
@@ -1408,3 +1461,7 @@ sb.auth.onAuthStateChange((event, session) => {
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 sb.auth.getSession().then(({ data }) => { if (!data.session) render(); });
+
+// Wspólne rzeczy dla modułów (plan, pogoda, tryb offline, dodatki)
+export { S, sb, $, LS, esc, toast, sheet, closeSheet, go, busy, repaint, loadTrip, money, shortDate, dayLabel, dayNo, tripDates, kindIcon, tkIcon,
+  openPlace, openPlaceForm, openTicket, openItem, authError, mutate, destCenter, memberName, catOf, catIcon, myMember, isOrganizer, cacheTrip, APP_URL };

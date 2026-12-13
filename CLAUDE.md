@@ -25,6 +25,12 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 - Bilety: tabela `tickets` (plik, kod, link, dzień, miejsce, `is_private` = widzi tylko autor) i prywatny kubełek
   `tickets` (ścieżka `<wyjazd>/<uuid>/<nazwa>`; dostęp do pliku daje wpis w tabeli, więc najpierw wpis, potem wysyłka).
   Pobrane pliki trzymamy offline w Cache Storage `wly-tickets` (service worker czyści tylko cache `wanderly-…`).
+- Plan dnia: `plan_items` + godziny `places.start_time`, `tickets.at_time`; oś dnia składa `buildDay()` (logic.js), ekran w `web/plan.js`.
+- Tryb offline (`web/offline.js`): zapisy przez `mutate()`; bez sieci trafiają do kolejki `wly_outbox` i wysyłają się po powrocie.
+  Nowe wpisy dostają id z telefonu (`crypto.randomUUID`), insert = upsert z ignoreDuplicates, koszt = `save_expense(..., p_new_id)`.
+- Pogoda: `web/weather.js` (Open-Meteo forecast + archiwum rok wcześniej, w CSP `connect-src`).
+- Paragony: `expenses.receipt_path` + prywatny kubełek `receipts` (dostęp przez wpis kosztu). Szablony list: `list_templates` (własne),
+  gotowe w `web/extras.js`. Ściągawki krajów: `web/countries.js` (dane statyczne, `trips.country`).
 - Zgłoszenia: tabela `feedback` (każdy widzi swoje), autor aplikacji w `private.admins` (wpisany ręcznie, poza migracjami)
   widzi wszystkie przez `feedback_all()` i odpowiada przez `feedback_answer()`.
 - Kwoty w logice liczymy w groszach (`cents`), żeby rozliczenie zawsze się sumowało.

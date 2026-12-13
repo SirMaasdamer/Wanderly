@@ -16,7 +16,9 @@ i do załatwienia, rozliczenie „kto komu ile”. Każdy ma konto, zakłada wyj
 - [x] Miejsca do zobaczenia na mapie (OpenStreetMap), wyszukiwanie, przypisanie do dnia, nawigacja
 - [x] Samouczek, polecanie aplikacji, zgłoszenia błędów i pomysłów z odpowiedziami
 - [x] Bilety i dokumenty (PDF, zdjęcia, Wallet, kody, linki), przy miejscach, dostępne offline, prywatne
-- [ ] Praca bez zasięgu (reszta danych), paragony
+- [x] Plan dnia i widok „Dziś”, pogoda (Open-Meteo), pełny tryb offline z kolejką zmian
+- [x] Zdjęcia paragonów, szablony list, podsumowanie z eksportem do Excela, ściągawki krajów
+- [ ] Powiadomienia
 
 ## Jak to działa
 - `web/`: aplikacja (PWA), publikowana na GitHub Pages przez workflow **Publikacja aplikacji**.

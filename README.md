@@ -15,7 +15,8 @@ i do załatwienia, rozliczenie „kto komu ile”. Każdy ma konto, zakłada wyj
 - [x] Rozliczenie „kto komu ile” ze spłatami
 - [x] Miejsca do zobaczenia na mapie (OpenStreetMap), wyszukiwanie, przypisanie do dnia, nawigacja
 - [x] Samouczek, polecanie aplikacji, zgłoszenia błędów i pomysłów z odpowiedziami
-- [ ] Praca bez zasięgu, paragony
+- [x] Bilety i dokumenty (PDF, zdjęcia, Wallet, kody, linki), przy miejscach, dostępne offline, prywatne
+- [ ] Praca bez zasięgu (reszta danych), paragony
 
 ## Jak to działa
 - `web/`: aplikacja (PWA), publikowana na GitHub Pages przez workflow **Publikacja aplikacji**.

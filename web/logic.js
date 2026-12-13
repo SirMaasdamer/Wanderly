@@ -271,3 +271,38 @@ export function guessKind(name) {
   if (/wąwóz|wawoz|gorge|φαράγγ|góra|gora|mount|park|szlak|trail|wodospad|waterfall|jaskini|cave|jezior|lake|las\b|forest|punkt widok|viewpoint/.test(n)) return 'nature';
   return 'sight';
 }
+
+// ===================== Bilety i pliki =====================
+const PL_MAP = { ą: 'a', ć: 'c', ę: 'e', ł: 'l', ń: 'n', ó: 'o', ś: 's', ź: 'z', ż: 'z', Ą: 'A', Ć: 'C', Ę: 'E', Ł: 'L', Ń: 'N', Ó: 'O', Ś: 'S', Ź: 'Z', Ż: 'Z' };
+// Bezpieczna nazwa pliku do ścieżki w magazynie: litery, cyfry, - _ . (bez polskich znaków), z rozszerzeniem
+export function safeFileName(name) {
+  const s = String(name || 'plik').replace(/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/g, c => PL_MAP[c]).normalize('NFKD').replace(/[̀-ͯ]/g, '');
+  const m = /^(.*?)(\.[A-Za-z0-9]{1,8})?$/.exec(s.trim());
+  const base = (m[1] || 'plik').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 80) || 'plik';
+  return base + (m[2] || '').toLowerCase();
+}
+export function fileKind(type, name = '') {
+  const t = String(type || ''), n = String(name).toLowerCase();
+  if (t === 'application/pdf' || n.endsWith('.pdf')) return 'pdf';
+  if (t === 'application/vnd.apple.pkpass' || n.endsWith('.pkpass')) return 'pkpass';
+  if (t.startsWith('image/') || /\.(jpe?g|png|heic|heif|webp)$/.test(n)) return 'image';
+  return 'other';
+}
+export function fmtSize(b) {
+  if (!(b >= 0)) return '';
+  if (b < 1024) return `${b} B`;
+  if (b < 1048576) return `${Math.round(b / 1024)} KB`;
+  return `${(b / 1048576).toFixed(1).replace('.', ',')} MB`;
+}
+// Typ pliku, gdy telefon go nie podał (np. .pkpass albo HEIC)
+export function guessMime(name, type) {
+  if (type) return type;
+  const n = String(name || '').toLowerCase();
+  if (n.endsWith('.pdf')) return 'application/pdf';
+  if (n.endsWith('.pkpass')) return 'application/vnd.apple.pkpass';
+  if (/\.jpe?g$/.test(n)) return 'image/jpeg';
+  if (n.endsWith('.png')) return 'image/png';
+  if (/\.hei[cf]$/.test(n)) return 'image/heic';
+  if (n.endsWith('.webp')) return 'image/webp';
+  return '';
+}

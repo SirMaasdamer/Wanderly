@@ -22,6 +22,9 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
   pamięć 30 dni w `private.geocode_cache`). Główna droga dodawania: link z Map Google; krótkie linki (maps.app.goo.gl)
   rozwija `resolve_maps_link(url)` (tylko adresy Google Maps), a współrzędne i nazwę wyciąga `logic.js`.
   Mapa w `web/map.js` bez bibliotek, kafelki CARTO Voyager @2x (w CSP `img-src`, podpis © OpenStreetMap © CARTO).
+- Bilety: tabela `tickets` (plik, kod, link, dzień, miejsce, `is_private` = widzi tylko autor) i prywatny kubełek
+  `tickets` (ścieżka `<wyjazd>/<uuid>/<nazwa>`; dostęp do pliku daje wpis w tabeli, więc najpierw wpis, potem wysyłka).
+  Pobrane pliki trzymamy offline w Cache Storage `wly-tickets` (service worker czyści tylko cache `wanderly-…`).
 - Zgłoszenia: tabela `feedback` (każdy widzi swoje), autor aplikacji w `private.admins` (wpisany ręcznie, poza migracjami)
   widzi wszystkie przez `feedback_all()` i odpowiada przez `feedback_answer()`.
 - Kwoty w logice liczymy w groszach (`cents`), żeby rozliczenie zawsze się sumowało.
@@ -30,7 +33,8 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 - Po każdej migracji: test RLS na dwóch-trzech udawanych użytkownikach w transakcji z `rollback` i przegląd advisorów.
 
 ## Publikacja
-- Testy przed commitem: `npm test`.
+- Testy przed commitem: `npm test`. W testach przeglądarkowych (Playwright sync) czekaj przez `page.wait_for_timeout`,
+  nie `time.sleep` — inaczej podstawione odpowiedzi bazy nie dochodzą.
 - Po zmianie plików w `web/` podbij nazwę pamięci podręcznej w `web/sw.js` (`wanderly-vN`).
 - Push na `main` publikuje folder `web/` na GitHub Pages (workflow **Publikacja aplikacji**).
 

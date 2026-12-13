@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- Polityka bezpieczeństwa: kod tylko z tej strony (biblioteki leżą w vendor/), połączenia tylko z bazą Supabase.
      GitHub Pages nie pozwala ustawić nagłówków, dlatego meta. Ramki blokuje theme.js. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://basemaps.cartocdn.com https://tile.openstreetmap.org; font-src 'self' data:; worker-src 'self'; connect-src 'self' https://kgooatbwgpnfabrmuwzl.supabase.co wss://kgooatbwgpnfabrmuwzl.supabase.co; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://basemaps.cartocdn.com https://tile.openstreetmap.org; font-src 'self' data:; worker-src 'self'; connect-src 'self' https://kgooatbwgpnfabrmuwzl.supabase.co wss://kgooatbwgpnfabrmuwzl.supabase.co; object-src 'none'; frame-src blob:; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>Wanderly</title>
@@ -327,6 +327,35 @@ textarea.i{width:100%;border:1.5px solid var(--line);background:var(--surface);b
 details.alt{border:1.5px dashed var(--line);border-radius:14px;padding:10px 12px}
 details.alt summary{font-weight:700;color:var(--accent);cursor:pointer}
 details.alt[open] summary{margin-bottom:10px}
+
+/* bilety */
+.kind.tk{background:var(--soft)}
+.off{font-style:normal;font-size:11px;font-weight:800;color:var(--muted);white-space:nowrap}
+.off.ok{color:var(--good)}
+.offline-card{display:flex;gap:12px;align-items:center;justify-content:space-between;font-size:14px;background:color-mix(in srgb,var(--warn) 10%,var(--surface))}
+.offline-card.all{background:color-mix(in srgb,var(--good) 10%,var(--surface))}
+.tk-pick{grid-template-columns:repeat(5,1fr)}
+.tk-pick label{flex-direction:column;gap:3px;padding:8px 2px;font-size:11.5px;text-align:center}
+.tk-pick label span{background:var(--sunk)}
+.tk-pick label:has(input:checked){border-color:var(--accent);background:var(--soft)}
+.file-drop{display:block;border:2px dashed var(--line);border-radius:14px;padding:16px;text-align:center;font-weight:700;color:var(--accent);cursor:pointer}
+.file-drop input{position:absolute;opacity:0;width:1px;height:1px}
+.code{display:block;width:100%;text-align:left;background:var(--sunk);border:0;border-radius:14px;padding:10px 14px;margin:8px 0}
+.code small{display:block;color:var(--muted);font-size:11.5px;font-weight:700}
+.code b{font-size:22px;letter-spacing:.06em;font-variant-numeric:tabular-nums;word-break:break-all}
+.mini-tickets{padding:12px 14px 4px}
+.tickets-card .row-item:first-of-type{border-top:0}
+.viewer{position:fixed;inset:0;z-index:40;background:#0b1620;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px)}
+.viewer-top{display:flex;align-items:center;gap:10px;padding:10px 12px;color:#fff}
+.viewer-top b{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.viewer-top .btn.ghost{background:rgba(255,255,255,.14);color:#fff}
+.viewer-body{flex:1;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;padding-bottom:env(safe-area-inset-bottom,0px)}
+.viewer-body img{max-width:100%;max-height:100%;object-fit:contain;background:#fff}
+.viewer-body img.zoom{max-width:none;max-height:none;width:220%}
+.viewer-body iframe{border:0;width:100%;flex:1;background:#fff}
+.viewer-body .pdf-full{position:absolute;bottom:calc(14px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);width:auto}
+.viewer-body .empty{color:#cfe0e8}
+.viewer-body .empty b{color:#fff}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom,0px));z-index:30;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:700;font-size:14px;max-width:90vw}
 .offline{background:var(--warn);color:#fff;text-align:center;font-size:12.5px;font-weight:700;padding:4px}
 </style>

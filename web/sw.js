@@ -1,12 +1,13 @@
 // Service worker: aplikacja otwiera się także bez internetu.
 // Link z zaproszeniem trzyma token po „#”, więc nie trafia on do serwera strony.
-const CACHE = 'wanderly-v6';
+// Kasujemy tylko stare wersje aplikacji („wanderly-…”); bilety zapisane offline („wly-tickets”) zostają.
+const CACHE = 'wanderly-v7';
 const SHELL = ['./', 'app.js', 'logic.js', 'map.js', 'theme.js', 'config.js', 'manifest.webmanifest',
   'vendor/supabase/supabase.mjs', 'vendor/fonts/PlusJakartaSans.woff2', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 const SCOPE = new URL('./', self.location).pathname;
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
-self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('wanderly-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 
 const save = (key, r) => { if (r.ok && (r.type === 'basic' || r.type === 'default')) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(key, copy)); } return r; };
 self.addEventListener('fetch', e => {

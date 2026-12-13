@@ -149,4 +149,18 @@ t('guessKind', () => {
   assert.equal(L.guessKind('Pałac w Knossos'), 'sight');
 });
 
+
+t('pliki biletów', () => {
+  assert.equal(L.safeFileName('Bilet na prom – Pireus→Chania (2).PDF'), 'Bilet-na-prom-Pireus-Chania-2.pdf');
+  assert.equal(L.safeFileName('Łódź żółć.jpg'), 'Lodz-zolc.jpg');
+  assert.equal(L.safeFileName('../../etc/passwd'), 'etc-passwd');
+  assert.equal(L.safeFileName(''), 'plik');
+  assert.equal(L.fileKind('application/pdf'), 'pdf');
+  assert.equal(L.fileKind('', 'karta.pkpass'), 'pkpass');
+  assert.equal(L.fileKind('image/heic'), 'image');
+  assert.equal(L.fmtSize(1536000), '1,5 MB');
+  assert.equal(L.guessMime('a.PKPASS', ''), 'application/vnd.apple.pkpass');
+  assert.equal(L.guessMime('a.pdf', 'application/pdf'), 'application/pdf');
+});
+
 console.log(`logic: ${n} testów OK`);

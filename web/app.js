@@ -2,7 +2,7 @@
 import { createClient } from './vendor/supabase/supabase.mjs';
 import { createMap } from './map.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
-  parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
+  safeFileName, fileKind, fmtSize, guessMime, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
 
 const CFG = window.APP_CONFIG;
 const APP_URL = location.origin + location.pathname;
@@ -22,7 +22,7 @@ const sb = createClient(CFG.url, CFG.key, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit', storageKey: 'wly-auth' },
 });
 
-const S = { session: null, profile: null, trips: null, trip: null, members: [], cats: [], expenses: [], settlements: [], items: [], places: [], map: null, mapView: null,
+const S = { session: null, profile: null, trips: null, trip: null, members: [], cats: [], expenses: [], settlements: [], items: [], places: [], tickets: [], offline: new Set(), map: null, mapView: null,
   authMode: 'login', authMsg: null, channel: null, channelTrip: null, dirty: false, costFilter: 'all', listKind: 'pack' };
 const $ = sel => document.querySelector(sel);
 const me = () => S.session?.user?.id;
@@ -48,7 +48,7 @@ function toast(msg, ms = 2600) {
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 function route() {
   const h = decodeURIComponent(location.hash.replace(/^#/, ''));
-  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|miejsca|ekipa))?$/.exec(h);
+  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|miejsca|ekipa|bilety))?$/.exec(h);
   if (m) return { name: 'trip', id: m[1], tab: m[2] || 'pulpit' };
   if (['nowy', 'konto', 'zaproszenie', 'nowe-haslo'].includes(h)) return { name: h };
   return { name: 'home' };
@@ -84,7 +84,7 @@ async function loadTrips() {
   S.trips = data; LS.set('trips', data);
 }
 async function loadTrip(id) {
-  const [t, m, c, e, st, li, pl] = await Promise.all([
+  const [t, m, c, e, st, li, pl, tk] = await Promise.all([
     sb.from('trips').select('*').eq('id', id).maybeSingle(),
     sb.from('trip_members').select('id, user_id, display_name, role, created_at').eq('trip_id', id).order('created_at'),
     sb.from('categories').select('id, name, icon, position').eq('trip_id', id).order('position'),
@@ -92,15 +92,17 @@ async function loadTrip(id) {
     sb.from('settlements').select('*').eq('trip_id', id).order('created_at'),
     sb.from('list_items').select('*').eq('trip_id', id).order('position').order('created_at'),
     sb.from('places').select('*').eq('trip_id', id).order('day', { nullsFirst: false }).order('created_at'),
+    sb.from('tickets').select('*').eq('trip_id', id).order('valid_on', { nullsFirst: false }).order('created_at'),
   ]);
-  const err = [t, m, c, e, st, li, pl].find(x => x.error)?.error;
+  const err = [t, m, c, e, st, li, pl, tk].find(x => x.error)?.error;
   if (err) {
     const cached = LS.get('trip_' + id);
     if (!navigator.onLine && cached) { Object.assign(S, cached); return; }
     throw err;
   }
-  S.trip = t.data; S.members = m.data || []; S.cats = c.data || []; S.expenses = e.data || []; S.settlements = st.data || []; S.items = li.data || []; S.places = pl.data || [];
-  if (S.trip) LS.set('trip_' + id, { trip: S.trip, members: S.members, cats: S.cats, expenses: S.expenses, settlements: S.settlements, items: S.items, places: S.places });
+  S.trip = t.data; S.members = m.data || []; S.cats = c.data || []; S.expenses = e.data || []; S.settlements = st.data || []; S.items = li.data || []; S.places = pl.data || []; S.tickets = tk.data || [];
+  await refreshOffline();
+  if (S.trip) LS.set('trip_' + id, { trip: S.trip, members: S.members, cats: S.cats, expenses: S.expenses, settlements: S.settlements, items: S.items, places: S.places, tickets: S.tickets });
   watchTrip(id);
 }
 // Zmiany na żywo: gdy ktoś z ekipy coś zmieni, odświeżamy widok (chyba że właśnie coś wpisujesz).
@@ -116,6 +118,7 @@ function watchTrip(id) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'settlements', filter: `trip_id=eq.${id}` }, onRemote)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'list_items', filter: `trip_id=eq.${id}` }, onRemote)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'places', filter: `trip_id=eq.${id}` }, onRemote)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets', filter: `trip_id=eq.${id}` }, onRemote)
     .subscribe();
 }
 let remoteTimer;
@@ -260,6 +263,7 @@ function paintTrip(r) {
   if (r.tab === 'koszty') return paintCosts();
   if (r.tab === 'listy') return paintLists();
   if (r.tab === 'miejsca') return paintPlaces();
+  if (r.tab === 'bilety') return paintTickets();
 }
 // ----- pomocnicze do kosztów -----
 const CAT_ICON = { car: '🚗', bed: '🛏️', food: '🍽️', ticket: '🎟️', dots: '•' };
@@ -295,6 +299,7 @@ function paintDashboard() {
     ${sum.byCategory.length ? `<div class="card"><div class="card-h">Na co idą pieniądze</div>
       ${sum.byCategory.map(c => { const cat = catOf(c.category_id); return `<div class="bar"><span>${catIcon(cat)} ${esc(cat?.name || 'Bez kategorii')}</span><b>${money(c.total)}</b>
         <i style="width:${Math.max(3, Math.round(c.total / max * 100))}%"></i></div>`; }).join('')}</div>` : ''}
+    ${ticketsCard()}
     ${todos.length ? `<div class="card"><div class="card-h">Do załatwienia <button class="link" data-act="go-list" data-kind="todo">wszystko</button></div>
       ${todos.map(itemRow).join('')}</div>` : ''}
     ${n === 1 ? `<div class="card"><b>Zaproś ekipę</b><p class="sub" style="margin:4px 0 12px">Wyślij link znajomym, z którymi jedziesz. Każdy zobaczy ten sam wyjazd.</p>
@@ -302,6 +307,14 @@ function paintDashboard() {
     <button class="fab" data-act="expense">+ Wydatek</button>`;
 }
 
+function ticketsCard() {
+  const today = isoDate(new Date()), list = S.tickets;
+  const now = list.filter(t => t.valid_on === today), next = list.filter(t => t.valid_on && t.valid_on > today).sort((a, b) => a.valid_on.localeCompare(b.valid_on)).slice(0, 2);
+  const show = now.length ? now : next;
+  return `<div class="card tickets-card"><div class="card-h">🎫 Bilety i dokumenty <button class="link" data-act="go" data-to="#w/${S.trip.id}/bilety">${list.length ? 'wszystkie (' + list.length + ')' : 'dodaj'}</button></div>
+    ${show.length ? `<div class="sub-h">${now.length ? 'Na dziś' : 'Najbliższe'}</div>${show.map(ticketRow).join('')}`
+      : `<p class="sub" style="margin:0">${list.length ? 'Bilety bez daty znajdziesz na liście.' : 'Trzymaj tu bilety, rezerwacje i dokumenty. Otworzysz je także bez internetu.'}</p>`}</div>`;
+}
 function paintCosts() {
   const f = S.costFilter, list = S.expenses.filter(e => f === 'all' || e.status === f);
   const sum = summarize(S.expenses, S.trip.budget, myMember()?.id);
@@ -694,6 +707,7 @@ function openPlace(id) {
     <div class="form">
       ${nav ? `<a class="btn" href="${esc(nav)}" target="_blank" rel="noopener">Otwórz w Mapach Google</a>` : '<p class="sub">To miejsce nie ma jeszcze pinezki. Edytuj je i wklej link z Map Google.</p>'}
       ${apple ? `<a class="btn ghost" href="${esc(apple)}" target="_blank" rel="noopener">Otwórz w Mapach Apple</a>` : ''}
+      ${placeTicketsHtml(p)}
       <button class="btn ghost" data-act="place-visited" data-id="${p.id}" data-close="1">${p.visited ? 'Cofnij „zaliczone”' : '✓ Zaliczone'}</button>
       <div class="row2"><button class="btn ghost" data-act="place-edit" data-id="${p.id}">Edytuj</button>
         <button class="btn danger" data-act="place-delete" data-id="${p.id}">Usuń</button></div>
@@ -852,6 +866,131 @@ function paintFeedbackAdmin(filter) {
     <div class="fbs">${list.map(x => fbItem(x, true)).join('') || '<p class="sub">Brak zgłoszeń.</p>'}</div>`);
 }
 
+// ----- bilety i dokumenty -----
+const TICKET_CACHE = 'wly-tickets';
+const TK = { transport: ['✈️', 'Transport'], ticket: ['🎟️', 'Wstęp'], stay: ['🛏️', 'Nocleg'], doc: ['📄', 'Dokument'], other: ['📎', 'Inne'] };
+const tkIcon = k => (TK[k] || TK.other)[0];
+const ticketKey = id => new Request(`${APP_URL}__bilet/${id}`);
+async function refreshOffline() {
+  try {
+    const c = await caches.open(TICKET_CACHE), keys = await c.keys();
+    S.offline = new Set(keys.map(r => r.url.split('__bilet/')[1]));
+  } catch { S.offline = new Set(); }
+}
+async function ticketBlob(t) {
+  try { const hit = await (await caches.open(TICKET_CACHE)).match(ticketKey(t.id)); if (hit) return await hit.blob(); } catch {}
+  const { data, error } = await sb.storage.from('tickets').download(t.file_path);
+  if (error) throw error;
+  await keepOffline(t.id, data, t.file_type);
+  return data;
+}
+async function keepOffline(id, blob, type) {
+  try {
+    const c = await caches.open(TICKET_CACHE);
+    await c.put(ticketKey(id), new Response(blob, { headers: { 'Content-Type': type || blob.type || 'application/octet-stream' } }));
+    S.offline.add(id);
+  } catch {}
+}
+async function dropOffline(id) { try { await (await caches.open(TICKET_CACHE)).delete(ticketKey(id)); } catch {} S.offline.delete(id); }
+const placeName = id => S.places.find(p => p.id === id)?.name;
+function ticketRow(t) {
+  const meta = [placeName(t.place_id), t.code ? `nr ${t.code}` : '', t.file_name ? fmtSize(t.file_size) : t.url ? 'link' : '', t.is_private ? '🔒 tylko Ty' : ''].filter(Boolean).join(' · ');
+  const off = t.file_path ? (S.offline.has(t.id) ? '<em class="off ok" title="Zapisany w telefonie">✓ offline</em>' : '<em class="off">☁︎ w chmurze</em>') : '';
+  return `<button class="row-item" data-act="ticket" data-id="${t.id}"><span class="kind tk">${tkIcon(t.kind)}</span>
+    <span class="mid"><b>${esc(t.title)}</b><span>${esc(meta || (TK[t.kind] || TK.other)[1])}</span></span>${off}</button>`;
+}
+function placeTicketsHtml(p) {
+  const list = S.tickets.filter(t => t.place_id === p.id);
+  return `<div class="card list-card mini-tickets"><div class="card-h">Bilety <button type="button" class="link" data-act="ticket-new" data-place="${p.id}">+ dodaj</button></div>
+    ${list.length ? list.map(ticketRow).join('') : '<p class="sub" style="margin:0 0 10px">Brak biletów do tego miejsca.</p>'}</div>`;
+}
+async function paintTickets() {
+  await refreshOffline();
+  const list = S.tickets, withFile = list.filter(t => t.file_path), missing = withFile.filter(t => !S.offline.has(t.id));
+  const groups = new Map();
+  for (const t of list) { const k = t.valid_on || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
+  const keys = [...groups.keys()].sort((a, b) => (a || '9').localeCompare(b || '9'));
+  $('#view').innerHTML = `
+    <div class="vh"><h1>Bilety i dokumenty</h1><div class="sub">${esc(S.trip.name)} · ${list.length} ${plural(list.length, 'pozycja', 'pozycje', 'pozycji')}</div></div>
+    ${withFile.length ? `<div class="card offline-card ${missing.length ? '' : 'all'}">
+      <span>${missing.length ? `W telefonie ${withFile.length - missing.length} z ${withFile.length} plików. Zapisz resztę, żeby otworzyć je bez internetu.` : 'Wszystkie pliki są w telefonie i otworzą się bez internetu.'}</span>
+      ${missing.length ? '<button class="btn small" data-act="tickets-offline">Zapisz w telefonie</button>' : ''}</div>` : ''}
+    ${list.length ? keys.map(k => `<div class="section-title">${k ? esc(dayLabel(k)) : 'Bez daty'} <span>${groups.get(k).length}</span></div>
+      <div class="card list-card">${groups.get(k).map(ticketRow).join('')}</div>`).join('')
+      : `<div class="empty card"><b>Bilety w jednym miejscu</b>Dodaj PDF, zdjęcie albo kartę do Wallet, numer rezerwacji lub link. Przypisz bilet do miejsca z mapy, a otworzysz go także bez internetu.</div>`}
+    <button class="fab" data-act="ticket-new">+ Bilet</button>`;
+}
+function openTicket(id) {
+  const t = S.tickets.find(x => x.id === id); if (!t) return;
+  const kind = fileKind(t.file_type, t.file_name);
+  sheet(`<div class="place-h"><span class="kind big tk">${tkIcon(t.kind)}</span><div><h2>${esc(t.title)}</h2>
+      <div class="sub">${esc([(TK[t.kind] || TK.other)[1], t.valid_on ? dayLabel(t.valid_on) : '', t.is_private ? '🔒 widzisz tylko Ty' : ''].filter(Boolean).join(' · '))}</div></div></div>
+    ${t.code ? `<button class="code" data-act="copy-text" data-text="${esc(t.code)}"><small>Numer / kod · stuknij, żeby skopiować</small><b>${esc(t.code)}</b></button>` : ''}
+    ${t.note ? `<p class="note">${esc(t.note)}</p>` : ''}
+    <div class="form">
+      ${t.file_path ? `<button class="btn" data-act="ticket-open" data-id="${t.id}">${kind === 'pkpass' ? 'Dodaj do Wallet / otwórz' : 'Otwórz ' + (kind === 'pdf' ? 'PDF' : kind === 'image' ? 'zdjęcie' : 'plik')}</button>
+        <p class="sub" style="margin:-4px 0 0">${esc(t.file_name || '')} · ${esc(fmtSize(t.file_size))} · ${S.offline.has(t.id) ? 'zapisany w telefonie ✓' : 'zapisze się w telefonie po pierwszym otwarciu'}</p>` : ''}
+      ${t.url ? `<a class="btn ${t.file_path ? 'ghost' : ''}" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">Otwórz link ↗</a>` : ''}
+      ${t.place_id && placeName(t.place_id) ? `<button class="btn ghost" data-act="ticket-place" data-id="${t.place_id}">📍 ${esc(placeName(t.place_id))}</button>` : ''}
+      <div class="row2"><button class="btn ghost" data-act="ticket-edit" data-id="${t.id}">Edytuj</button>
+        <button class="btn danger" data-act="ticket-delete" data-id="${t.id}">Usuń</button></div>
+    </div>`);
+}
+function openTicketForm(id, preset = {}) {
+  const t = id ? S.tickets.find(x => x.id === id) : null;
+  const days = tripDates(), selDay = t?.valid_on || preset.day || '', selPlace = t?.place_id || preset.place || '';
+  const pl = S.places.find(p => p.id === selPlace);
+  sheet(`<h2>${t ? 'Edytuj bilet' : 'Nowy bilet lub dokument'}</h2>
+  <form class="form" data-form="ticket" data-id="${t?.id || ''}">
+    <div class="kind-pick tk-pick" role="radiogroup" aria-label="Rodzaj">${Object.entries(TK).map(([k, [i, l]]) =>
+      `<label><input type="radio" name="kind" value="${k}" ${k === (t?.kind || preset.kind || (pl ? (pl.kind === 'stay' ? 'stay' : 'ticket') : 'ticket')) ? 'checked' : ''}><span>${i}</span>${l}</label>`).join('')}</div>
+    <label class="f">Nazwa<input class="i" name="title" maxlength="120" required value="${esc(t?.title || (pl ? 'Bilet: ' + pl.name : ''))}" placeholder="np. Prom Pireus – Chania"></label>
+    ${t ? (t.file_path ? `<p class="sub">Plik: ${esc(t.file_name || '')} (${esc(fmtSize(t.file_size))}). Żeby go wymienić, usuń bilet i dodaj nowy.</p>` : '')
+      : `<label class="file-drop"><input type="file" name="file" accept="application/pdf,image/*,.pkpass,application/vnd.apple.pkpass">
+          <span data-file>📎 Dodaj plik: PDF, zdjęcie albo kartę Wallet</span></label>`}
+    <label class="f">Numer rezerwacji / kod (opcjonalnie)<input class="i" name="code" maxlength="120" value="${esc(t?.code || '')}" autocomplete="off" autocapitalize="characters"></label>
+    <label class="f">Link (opcjonalnie)<input class="i" name="url" type="url" inputmode="url" value="${esc(t?.url || '')}" placeholder="https://…"></label>
+    <div class="row2">
+      <label class="f">Dzień${days.length ? `<select class="i" name="valid_on"><option value="">Bez daty</option>${days.map((d, i) => `<option value="${d}" ${selDay === d ? 'selected' : ''}>Dzień ${i + 1} (${shortDate(d)})</option>`).join('')}</select>`
+        : `<input class="i" name="valid_on" type="date" value="${esc(selDay)}">`}</label>
+      <label class="f">Miejsce<select class="i" name="place_id"><option value="">Ogólny</option>${S.places.map(p => `<option value="${p.id}" ${selPlace === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>
+    <label class="f">Notatka<input class="i" name="note" maxlength="1000" value="${esc(t?.note || '')}" placeholder="np. odprawa 2 h przed, miejsce 14A"></label>
+    ${!t || t.created_by === me() ? `<label class="toggle"><input type="checkbox" name="private" ${t?.is_private ? 'checked' : ''}> Tylko dla mnie (np. paszport, ubezpieczenie)</label>` : ''}
+    <div class="err" data-err role="alert"></div>
+    <button class="btn" type="submit">Zapisz</button>
+  </form>`);
+}
+document.addEventListener('change', ev => {
+  if (ev.target.name !== 'file' || !ev.target.closest('form[data-form=ticket]')) return;
+  const f = ev.target.closest('form'), file = ev.target.files?.[0], lab = f.querySelector('[data-file]');
+  if (!file) { lab.textContent = '📎 Dodaj plik: PDF, zdjęcie albo kartę Wallet'; return; }
+  lab.textContent = `📎 ${file.name} · ${fmtSize(file.size)}`;
+  if (!f.title.value.trim()) f.title.value = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 120);
+});
+async function showTicketFile(t) {
+  const kind = fileKind(t.file_type, t.file_name);
+  $('#layer').insertAdjacentHTML('beforeend', `<div class="viewer" role="dialog" aria-modal="true"><div class="viewer-top">
+    <button class="btn small ghost" data-act="viewer-close">Zamknij</button><b>${esc(t.title)}</b><span></span></div>
+    <div class="viewer-body"><p class="sub">Otwieram…</p></div></div>`);
+  const body = $('.viewer .viewer-body'), top = $('.viewer .viewer-top span');
+  let blob;
+  try { blob = await ticketBlob(t); }
+  catch (e) { body.innerHTML = `<p class="err">${navigator.onLine ? esc(authError(e)) : 'Ten plik nie jest jeszcze zapisany w telefonie, a nie ma internetu.'}</p>`; return; }
+  if (!$('.viewer')) return;
+  const file = new File([blob], t.file_name || 'bilet', { type: t.file_type || blob.type });
+  const url = URL.createObjectURL(file);
+  $('.viewer').dataset.url = url;
+  const canShare = navigator.canShare?.({ files: [file] });
+  top.innerHTML = canShare ? '<button class="btn small" data-act="viewer-share">Udostępnij</button>' : `<a class="btn small" href="${url}" download="${esc(t.file_name || 'bilet')}">Pobierz</a>`;
+  $('.viewer')._file = file;
+  if (kind === 'image') body.innerHTML = `<img src="${url}" alt="${esc(t.title)}" data-act="viewer-zoom">`;
+  else if (kind === 'pdf') body.innerHTML = `<iframe src="${url}" title="${esc(t.title)}"></iframe>
+    <a class="btn ghost small pdf-full" href="${url}" target="_blank" rel="noopener">Otwórz na pełnym ekranie</a>`;
+  else if (kind === 'pkpass') body.innerHTML = `<div class="empty"><b>Karta do Apple Wallet</b>Stuknij „Udostępnij” i wybierz Wallet albo otwórz kartę poniżej.
+    <p><a class="btn" href="${url}">Otwórz kartę</a></p></div>`;
+  else body.innerHTML = `<div class="empty"><b>${esc(t.file_name || 'Plik')}</b><p><a class="btn" href="${url}" download="${esc(t.file_name || 'plik')}">Pobierz plik</a></p></div>`;
+}
+
 // ----- samouczek -----
 const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -891,6 +1030,28 @@ function maybeTour() {
 }
 
 const actions = {
+  'ticket': el => openTicket(el.dataset.id),
+  'ticket-new': el => openTicketForm(null, { place: el.dataset.place || '' }),
+  'ticket-edit': el => openTicketForm(el.dataset.id),
+  'ticket-open': el => { const t = S.tickets.find(x => x.id === el.dataset.id); if (t) showTicketFile(t); },
+  'ticket-place': el => { S.dirty = false; closeSheet(); go('#w/' + S.trip.id + '/miejsca'); setTimeout(() => openPlace(el.dataset.id), 300); },
+  'ticket-delete': async el => {
+    if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno usunąć?'; return; }
+    const t = S.tickets.find(x => x.id === el.dataset.id); if (!t) return;
+    if (t.file_path) { const { error } = await sb.storage.from('tickets').remove([t.file_path]); if (error) return toast(authError(error)); }
+    const { error } = await sb.from('tickets').delete().eq('id', t.id);
+    if (error) return toast(authError(error));
+    await dropOffline(t.id); S.tickets = S.tickets.filter(x => x.id !== t.id); S.dirty = false; closeSheet(); repaint(); toast('Usunięto');
+  },
+  'tickets-offline': async el => {
+    busy(el, true); let n = 0, bad = 0;
+    for (const t of S.tickets.filter(x => x.file_path && !S.offline.has(x.id))) { try { await ticketBlob(t); n++; } catch { bad++; } }
+    toast(bad ? `Zapisano ${n}, nie udało się ${bad}` : `Zapisano w telefonie: ${n}`); repaint();
+  },
+  'viewer-close': () => { const v = $('.viewer'); if (v?.dataset.url) URL.revokeObjectURL(v.dataset.url); v?.remove(); },
+  'viewer-share': async () => { const v = $('.viewer'); try { await navigator.share({ files: [v._file], title: v.querySelector('b')?.textContent || 'Bilet' }); } catch {} },
+  'viewer-zoom': el => el.classList.toggle('zoom'),
+  'copy-text': async el => { try { await navigator.clipboard.writeText(el.dataset.text); toast('Skopiowano'); } catch {} },
   'feedback': () => openFeedback(),
   'feedback-admin': () => openFeedbackAdmin(),
   'fb-filter': el => paintFeedbackAdmin(el.dataset.k),
@@ -984,7 +1145,7 @@ const actions = {
   'close-sheet': (el, ev) => { if (ev.target === el) closeSheet(); },
   'auth-mode': el => { S.authMode = el.dataset.mode; S.authMsg = null; viewAuth(); },
   'theme': el => { window.THEME.set(el.dataset.v); viewAccount(); },
-  'logout': async () => { await sb.auth.signOut(); localStorage.removeItem('wly_trips'); },
+  'logout': async () => { await sb.auth.signOut(); localStorage.removeItem('wly_trips'); try { await caches.delete(TICKET_CACHE); } catch {} },
   'invite': () => openInvite(),
   'new-link': () => openInvite(true),
   'share': async () => {
@@ -1035,6 +1196,39 @@ const actions = {
 };
 
 const forms = {
+  async ticket(f, btn) {
+    const d = new FormData(f), err = f.querySelector('[data-err]'), fail = m => { err.textContent = m; busy(btn, false); };
+    const title = String(d.get('title') || '').trim();
+    if (!title) return fail('Podaj nazwę, np. „Prom Pireus – Chania”.');
+    let url = String(d.get('url') || '').trim(); if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+    const row = { title, kind: d.get('kind') || 'ticket', code: String(d.get('code') || '').trim() || null, url: url || null,
+      note: String(d.get('note') || '').trim() || null, valid_on: d.get('valid_on') || null, place_id: d.get('place_id') || null };
+    if (d.has('private') || !f.dataset.id) row.is_private = d.get('private') === 'on';
+    if (f.dataset.id) {
+      const { error } = await sb.from('tickets').update(row).eq('id', f.dataset.id);
+      if (error) return fail(authError(error));
+    } else {
+      const file = f.file?.files?.[0];
+      if (file && file.size > 20 * 1048576) return fail('Plik jest za duży (najwyżej 20 MB).');
+      if (file) {
+        const type = guessMime(file.name, file.type);
+        if (!['application/pdf', 'image/jpeg', 'image/png', 'image/heic', 'image/heif', 'image/webp', 'application/vnd.apple.pkpass'].includes(type)) return fail('Ten rodzaj pliku nie jest obsługiwany. Dodaj PDF, zdjęcie albo kartę Wallet.');
+        const fid = crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+        Object.assign(row, { file_path: `${S.trip.id}/${fid}/${safeFileName(file.name)}`, file_name: file.name.slice(0, 120), file_type: type, file_size: file.size });
+        btn.textContent = 'Wysyłam plik…';
+        const { data, error } = await sb.from('tickets').insert({ ...row, trip_id: S.trip.id }).select('id').single();
+        if (error) return fail(authError(error));
+        const up = await sb.storage.from('tickets').upload(row.file_path, file, { contentType: type, upsert: false });
+        if (up.error) { await sb.from('tickets').delete().eq('id', data.id); return fail('Nie udało się wysłać pliku: ' + authError(up.error)); }
+        await keepOffline(data.id, file, type);
+      } else {
+        if (!row.code && !row.url) return fail('Dodaj plik, numer rezerwacji albo link.');
+        const { error } = await sb.from('tickets').insert({ ...row, trip_id: S.trip.id });
+        if (error) return fail(authError(error));
+      }
+    }
+    await loadTrip(S.trip.id); S.dirty = false; closeSheet(); repaint(); toast(f.dataset.id ? 'Zapisano' : 'Dodano');
+  },
   async feedback(f, btn) {
     const d = new FormData(f), body = String(d.get('body') || '').replace(/\r/g, '').trim().slice(0, 2000);
     if (body.length < 3) { f.querySelector('[data-err]').textContent = 'Napisz kilka słów.'; return busy(btn, false); }

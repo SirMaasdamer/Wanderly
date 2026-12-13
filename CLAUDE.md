@@ -16,6 +16,9 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
   z funkcjami `private.is_member` / `private.is_organizer`.
 - Zakładanie wyjazdu, zaproszenia i dołączanie: funkcje `create_trip`, `create_invite`, `invite_info`, `join_trip`.
   Baza trzyma tylko skrót SHA-256 tokenu zaproszenia; token jest wyłącznie w linku (`#z=…`).
+- Zaproszenia po e-mailu: `trip_email_invites` + `invite_by_email`, `my_invites`, `answer_email_invite` (dopasowanie
+  po adresie konta; maili nie wysyłamy, zaproszenie widać na liście wyjazdów). Na telefonie logowanie po dodaniu ikony,
+  w aplikacji „Mam zaproszenie” przyjmuje wklejony link.
 - Koszty zapisuje funkcja `save_expense` (koszt + udziały w jednej transakcji, suma udziałów = `amount_pln`).
   Kursy walut: `fx_rate(waluta, data)` pyta NBP (tabela A, rozszerzenie `http`) i trzyma wynik w `private.fx_rates`.
 - Miejsca: tabela `places`; wyszukiwanie `geocode(tekst, lat, lng)` przez Nominatim (User-Agent Wanderly, 1 zapytanie/s,

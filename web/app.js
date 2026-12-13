@@ -222,6 +222,7 @@ function viewNewPassword() {
 
 async function viewHome() {
   setTabs(null); setTop(brandTop());
+  sb.rpc('my_invites').then(({ data }) => { const n = JSON.stringify(data || []); if (n !== JSON.stringify(S.myInvites || [])) { S.myInvites = data || []; if (route().name === 'home') paintHome(); } }).catch(() => {});
   if (!S.trips) { $('#view').innerHTML = '<div class="empty">Wczytuję wyjazdy…</div>'; await loadTrips(); }
   else loadTrips().then(() => { if (route().name === 'home') paintHome(); }).catch(() => {});
   paintHome();
@@ -242,8 +243,13 @@ function paintHome() {
   };
   const active = trips.filter(t => tripStatus(t.start_date, t.end_date).kind !== 'past');
   const past = trips.filter(t => tripStatus(t.start_date, t.end_date).kind === 'past');
+  const invites = (S.myInvites || []).map(i => `<div class="card inv-card"><div class="inv-top"><span class="inv-ico">📩</span><div>
+      <b>${esc(i.invited_by || 'Ktoś')} zaprasza Cię do „${esc(i.name)}”</b>
+      <span class="sub">${esc([i.destination, fmtRange(i.start_date, i.end_date), `${i.members} ${plural(i.members, 'osoba', 'osoby', 'osób')}`].filter(Boolean).join(' · '))}</span></div></div>
+    <div class="row2"><button class="btn small" data-act="answer-invite" data-id="${i.id}" data-yes="1">Dołącz</button><button class="btn small ghost" data-act="answer-invite" data-id="${i.id}">Odrzuć</button></div></div>`).join('');
   $('#view').innerHTML = `
     <div class="vh"><h1>Wyjazdy</h1><div class="sub">Cześć, ${esc(S.profile.display_name)}!</div></div>
+    ${invites}
     ${trips.length ? `<div class="list">${active.map(card).join('')}</div>
       ${past.length ? `<div class="section-title">Minione</div><div class="list">${past.map(card).join('')}</div>` : ''}`
     : `<div class="empty card"><b>Pierwszy wyjazd?</b>Załóż go i zaproś ekipę. Wszyscy zobaczą ten sam budżet, wydatki i listy.</div>`}
@@ -517,14 +523,31 @@ async function openInvite(fresh = false) {
   let url;
   try { url = await inviteLink(S.trip.id, fresh); } catch (e) { return toast(authError(e)); }
   sheet(`<h2>Zaproś do „${esc(S.trip.name)}”</h2>
-    <p class="sub" style="margin-top:-6px">Wyślij link osobom, z którymi jedziesz. Po zalogowaniu dołączą do wyjazdu. Link działa 30 dni.</p>
-    <div class="invite-link" style="margin:12px 0">${esc(url)}</div>
+    <form class="form" data-form="email-invite">
+      <label class="f">Po adresie e-mail<input class="i" name="email" type="email" inputmode="email" autocomplete="off" required placeholder="np. ania@gmail.com"></label>
+      <div class="err" data-err role="alert"></div>
+      <button class="btn" type="submit">Zaproś</button>
+      <p class="sub" style="margin:0">Ta osoba zobaczy zaproszenie po zalogowaniu na liście wyjazdów. Jeśli nie ma jeszcze konta, zobaczy je po założeniu konta na ten adres.</p>
+    </form>
+    <div id="pending-inv"></div>
+    <div class="section-title" style="margin:16px 2px 8px">Albo wyślij link</div>
+    <p class="sub" style="margin:0">Po zalogowaniu dołączy do wyjazdu. Link działa 30 dni.</p>
+    <div class="invite-link" style="margin:10px 0">${esc(url)}</div>
     <div class="form">
       ${navigator.share ? '<button class="btn" data-act="share">Wyślij link</button>' : ''}
       <button class="btn ${navigator.share ? 'ghost' : ''}" data-act="copy">Kopiuj link</button>
       <button class="link" data-act="new-link">Utwórz nowy link (stary przestanie działać)</button>
     </div>`);
   $('#layer .sheet').dataset.url = url;
+  paintPendingInvites();
+}
+async function paintPendingInvites() {
+  const box = $('#pending-inv'); if (!box) return;
+  const { data } = await sb.from('trip_email_invites').select('id, email, created_at').eq('trip_id', S.trip.id).order('created_at');
+  if (!$('#pending-inv')) return;
+  box.innerHTML = data?.length ? `<div class="section-title" style="margin:14px 2px 6px">Czekają na odpowiedź</div>
+    <div class="card list-card">${data.map(x => `<div class="member"><span class="who"><b>${esc(x.email)}</b></span>
+      <button class="x" data-act="email-invite-cancel" data-id="${x.id}">anuluj</button></div>`).join('')}</div>` : '';
 }
 
 // ----- formularz kosztu -----
@@ -1097,6 +1120,19 @@ function maybeTour() {
 }
 
 const actions = {
+  'email-invite-cancel': async el => {
+    const { error } = await sb.from('trip_email_invites').delete().eq('id', el.dataset.id);
+    if (error) return toast(authError(error));
+    paintPendingInvites();
+  },
+  'answer-invite': async el => {
+    busy(el, true);
+    const { data, error } = await sb.rpc('answer_email_invite', { p_id: el.dataset.id, p_accept: !!el.dataset.yes });
+    if (error) { busy(el, false); toast(authError(error)); S.myInvites = null; return viewHome(); }
+    S.myInvites = (S.myInvites || []).filter(i => i.id !== el.dataset.id);
+    if (el.dataset.yes) { S.trips = null; toast('Witaj w ekipie!'); go('#w/' + data); setTimeout(maybeTour, 900); }
+    else { toast('Odrzucono zaproszenie'); paintHome(); }
+  },
   'browser-login': () => { S.browserLogin = true; viewAuth(); },
   'hide-install': el => { LS.set('noinstall', true); el.closest('.install-box')?.remove(); },
   'copy-invite': async () => {
@@ -1280,6 +1316,15 @@ const actions = {
 
 Object.assign(actions, planActions, extraActions, pushActions);
 const forms = {
+  async 'email-invite'(f, btn) {
+    const email = String(new FormData(f).get('email') || '').trim(), err = f.querySelector('[data-err]');
+    const { data, error } = await sb.rpc('invite_by_email', { p_trip: S.trip.id, p_email: email });
+    busy(btn, false);
+    if (error) { err.textContent = /Sprawdź adres/.test(error.message) ? 'Sprawdź adres e-mail.' : authError(error); return; }
+    err.textContent = '';
+    toast(data === 'member' ? 'Ta osoba już jest w ekipie' : 'Zaproszono ' + email);
+    f.email.value = ''; paintPendingInvites();
+  },
   async 'invite-paste'(f, btn) {
     const m = /#z=([A-Za-z0-9_-]{16,64})/.exec(String(new FormData(f).get('link') || ''));
     const tok = m && inviteFromHash('#z=' + m[1]);

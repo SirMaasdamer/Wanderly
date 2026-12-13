@@ -4,6 +4,7 @@ import { createMap } from './map.js';
 import { mutate, flush, banner, queued, isNetworkError } from './offline.js';
 import { paintPlan, planCard, planActions, planForms } from './plan.js';
 import { loadWeather, weatherCard } from './weather.js';
+import { pushSection, pushActions } from './push.js';
 import { paintSummary, paintCountry, extraActions, extraForms, attachReceipt, receiptField } from './extras.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
   safeFileName, fileKind, fmtSize, guessMime, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
@@ -471,11 +472,13 @@ function viewAccount() {
     </form>
     <div class="card"><div class="sub" style="font-weight:700;margin-bottom:8px">Wygląd</div>
       <div class="seg" style="grid-template-columns:repeat(3,1fr)">${opt('auto', 'Jak telefon')}${opt('light', 'Jasny')}${opt('dark', 'Ciemny')}</div></div>
+    <div class="card" id="push-box"></div>
     <button class="btn ghost" data-act="feedback">Zgłoś błąd lub pomysł${fbUnseen() ? ' <span class="dot-new">nowa odpowiedź</span>' : ''}</button>
     ${S.admin ? '<button class="btn ghost" data-act="feedback-admin">Zgłoszenia użytkowników</button>' : ''}
     <button class="btn ghost" data-act="recommend">Poleć Wanderly znajomym</button>
     <button class="btn ghost" data-act="tour" data-n="0">Jak działa Wanderly</button>
     <button class="btn danger" data-act="logout">Wyloguj się</button>`;
+  pushSection().catch(() => {});
 }
 
 // ===================== Akcje =====================
@@ -1230,7 +1233,7 @@ const actions = {
   'decline': () => { LS.del('invite'); go('#'); },
 };
 
-Object.assign(actions, planActions, extraActions);
+Object.assign(actions, planActions, extraActions, pushActions);
 const forms = {
   async ticket(f, btn) {
     const d = new FormData(f), err = f.querySelector('[data-err]'), fail = m => { err.textContent = m; busy(btn, false); };

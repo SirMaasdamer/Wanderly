@@ -18,7 +18,7 @@ i do załatwienia, rozliczenie „kto komu ile”. Każdy ma konto, zakłada wyj
 - [x] Bilety i dokumenty (PDF, zdjęcia, Wallet, kody, linki), przy miejscach, dostępne offline, prywatne
 - [x] Plan dnia i widok „Dziś”, pogoda (Open-Meteo), pełny tryb offline z kolejką zmian
 - [x] Zdjęcia paragonów, szablony list, podsumowanie z eksportem do Excela, ściągawki krajów
-- [ ] Powiadomienia
+- [x] Powiadomienia push (codziennie rano: bilety, terminy, plan dnia)
 
 ## Jak to działa
 - `web/`: aplikacja (PWA), publikowana na GitHub Pages przez workflow **Publikacja aplikacji**.

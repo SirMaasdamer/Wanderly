@@ -31,6 +31,10 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 - Pogoda: `web/weather.js` (Open-Meteo forecast + archiwum rok wcześniej, w CSP `connect-src`).
 - Paragony: `expenses.receipt_path` + prywatny kubełek `receipts` (dostęp przez wpis kosztu). Szablony list: `list_templates` (własne),
   gotowe w `web/extras.js`. Ściągawki krajów: `web/countries.js` (dane statyczne, `trips.country`).
+- Powiadomienia: `push_subscriptions` (zapis przez `save_push_subscription`), funkcja Edge `daily-push`
+  (`supabase/functions/daily-push`, verify_jwt=false, własna autoryzacja): szyfrowanie Web Push i VAPID bez bibliotek.
+  Klucze VAPID generuje funkcja przy pierwszym użyciu (prywatny w Vault, publiczny w `app_config`), sekret harmonogramu
+  `push_cron_secret` w Vault; pg_cron `wanderly-daily-push` woła funkcję codziennie o 7:00 UTC. Kod funkcji w repo = wdrożony.
 - Zgłoszenia: tabela `feedback` (każdy widzi swoje), autor aplikacji w `private.admins` (wpisany ręcznie, poza migracjami)
   widzi wszystkie przez `feedback_all()` i odpowiada przez `feedback_answer()`.
 - Kwoty w logice liczymy w groszach (`cents`), żeby rozliczenie zawsze się sumowało.

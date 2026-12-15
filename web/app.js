@@ -7,7 +7,7 @@ import { loadWeather, weatherCard } from './weather.js';
 import { pushSection, pushActions } from './push.js';
 import { paintSummary, paintCountry, extraActions, extraForms, attachReceipt, receiptField } from './extras.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
-  safeFileName, fileKind, fmtSize, guessMime, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
+  safeFileName, fileKind, fmtSize, guessMime, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, mapsQueryCandidates, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
 
 const CFG = window.APP_CONFIG;
 const APP_URL = location.origin + location.pathname;
@@ -760,6 +760,7 @@ function paintPlaces() {
   const keep = () => { if (S.map) { const c = S.map.center(); S.mapView = { lat: c.lat, lng: c.lng, z: S.map.zoom }; } };
   $('#map').addEventListener('pointerup', () => setTimeout(keep, 50));
   $('#map').addEventListener('wheel', () => setTimeout(keep, 50));
+  fixMissingCoords().catch(() => {});
 }
 function pinCard(id) {
   const box = $('#pin-card'); if (!box) return;
@@ -845,13 +846,13 @@ async function placeFromLink(f) {
     urls = data || urls;
     for (const u of urls) { at = parseCoords(u); if (at) break; }
   }
-  const name = nameHint || mapsName(urls);
-  if (!at && name) {
+  const full = mapsName(urls), name = nameHint || (full ? full.split(',')[0].trim() : null);
+  if (!at && (full || name)) {
     note.textContent = 'Szukam miejsca…';
     const c = f._map.center();
-    const { data } = await sb.rpc('geocode', { p_query: name, p_lat: c.lat, p_lng: c.lng });
+    const hit = await geocodeFirst(mapsQueryCandidates(full || name), c);
     if (seq !== linkSeq || !f.isConnected) return;
-    if (data?.[0]) { at = { lat: data[0].lat, lng: data[0].lng }; f.address.value = data[0].address || ''; }
+    if (hit) { at = { lat: hit.lat, lng: hit.lng }; f.address.value = hit.address || full || ''; }
   }
   if (name && !f.name.value.trim()) {
     f.name.value = name;
@@ -859,6 +860,37 @@ async function placeFromLink(f) {
   }
   if (at) { setPick(f, at.lat, at.lng, null, `Gotowe: ${name || 'pinezka ustawiona'}. Sprawdź nazwę i rodzaj.`); f._map.setView(at.lat, at.lng, 14); }
   else note.textContent = 'Nie udało się odczytać położenia z linku. Stuknij w mapę, żeby postawić pinezkę.';
+}
+// Pierwszy trafiony wynik z kolejnych zapytań (od najdokładniejszego)
+async function geocodeFirst(queries, near) {
+  for (const q of queries) {
+    const { data, error } = await sb.rpc('geocode', { p_query: q, p_lat: near?.lat ?? null, p_lng: near?.lng ?? null });
+    if (error) return null;
+    if (data?.[0]) return data[0];
+  }
+  return null;
+}
+// Miejsca z linkiem Google, ale bez pinezki (np. dodane przed poprawką): dopasowujemy położenie w tle
+async function fixMissingCoords() {
+  S.fixTried = S.fixTried || new Set();
+  const todo = S.places.filter(p => p.lat == null && p.url && isGoogleMaps(p.url) && !S.fixTried.has(p.id)).slice(0, 3);
+  if (!todo.length || !navigator.onLine) return;
+  let fixed = 0;
+  for (const p of todo) {
+    S.fixTried.add(p.id);
+    try {
+      const { data: urls } = await sb.rpc('resolve_maps_link', { p_url: extractUrl(p.url) });
+      let at = null;
+      for (const u of urls || []) { at = parseCoords(u); if (at) break; }
+      let address = null;
+      if (!at) { const full = mapsName(urls || []) || p.name; const hit = await geocodeFirst(mapsQueryCandidates(full), S.mapView); if (hit) { at = hit; address = hit.address; } }
+      if (!at) continue;
+      const vals = { lat: at.lat, lng: at.lng }; if (address && !p.address) vals.address = address;
+      const r = await mutate({ op: 'update', table: 'places', match: { id: p.id }, values: vals });
+      if (!r.error) { Object.assign(p, vals); fixed++; }
+    } catch {}
+  }
+  if (fixed) { cacheTrip(); S.mapView = null; if (route().tab === 'miejsca' && !$('#layer').innerHTML) paintPlaces(); toast(fixed === 1 ? 'Dodano pinezkę na mapie' : `Dodano pinezki: ${fixed}`); }
 }
 let linkTimer;
 document.addEventListener('input', ev => {

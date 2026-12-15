@@ -191,4 +191,12 @@ t('eksport CSV', () => {
   assert.deepEqual(L.spendByDay([{ status: 'spent', spent_on: '2027-05-11', amount_pln: 10.1 }, { status: 'spent', spent_on: '2027-05-11', amount_pln: 0.2 }, { status: 'planned', spent_on: '2027-05-11', amount_pln: 99 }]), [{ day: '2027-05-11', total: 10.3 }]);
 });
 
+t('mapsQueryCandidates', () => {
+  assert.deepEqual(L.mapsQueryCandidates('Koloseum, P.za del Colosseo, 1, 00184 Roma RM, Włochy'),
+    ['Koloseum, Roma', 'P.za del Colosseo, 1, 00184 Roma RM, Włochy', 'Koloseum', 'Koloseum, P.za del Colosseo, 1, 00184 Roma RM, Włochy']);
+  assert.deepEqual(L.mapsQueryCandidates('Elafonisi Beach'), ['Elafonisi Beach']);
+  assert.deepEqual(L.mapsQueryCandidates('Balos, 734 00, Grecja'), ['Balos', 'Balos, 734 00, Grecja']);
+  assert.deepEqual(L.mapsQueryCandidates(''), []);
+});
+
 console.log(`logic: ${n} testów OK`);

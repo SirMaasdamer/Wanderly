@@ -380,3 +380,16 @@ export function spendByDay(expenses) {
   for (const e of expenses) if (e.status === 'spent' && e.spent_on) m.set(e.spent_on, (m.get(e.spent_on) || 0) + cents(e.amount_pln));
   return [...m].sort((a, b) => a[0].localeCompare(b[0])).map(([day, c]) => ({ day, total: fromCents(c) }));
 }
+
+// Z tekstu „Nazwa, ulica, kod Miasto XX, Kraj” (tak rozwija się link z „Udostępnij” w Mapach Google)
+// robimy kilka zapytań od najdokładniejszego: „Nazwa, Miasto”, sam adres, sama nazwa, całość
+export function mapsQueryCandidates(q) {
+  const segs = String(q || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (!segs.length) return [];
+  const name = segs[0], out = [];
+  const city = segs.length >= 3 ? segs[segs.length - 2].replace(/\b\d[\d-]*\b/g, '').replace(/\s+[A-Z]{2}$/, '').replace(/\s+/g, ' ').trim() : '';
+  if (city && city.toLowerCase() !== name.toLowerCase()) out.push(`${name}, ${city}`, segs.slice(1).join(', '), name);
+  else out.push(name);
+  out.push(segs.join(', '));
+  return [...new Set(out)];
+}

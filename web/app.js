@@ -7,7 +7,7 @@ import { loadWeather, weatherCard } from './weather.js';
 import { pushSection, pushActions } from './push.js';
 import { paintSummary, paintCountry, extraActions, extraForms, attachReceipt, receiptField } from './extras.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
-  safeFileName, fileKind, fmtSize, guessMime, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, mapsQueryCandidates, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
+  safeFileName, fileKind, fmtSize, guessMime, distanceKm, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, mapsQueryCandidates, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
 
 const CFG = window.APP_CONFIG;
 const APP_URL = location.origin + location.pathname;
@@ -147,6 +147,7 @@ function onRemote() {
 // ===================== Widoki =====================
 async function render() {
   const r = route(), view = $('#view');
+  if (r.name !== 'trip') stopGeo();
   if (r.name !== 'trip' && S.channel) { sb.removeChannel(S.channel); S.channel = null; S.channelTrip = null; }
   window.scrollTo(0, 0);
   if (r.name === 'nowe-haslo') return viewNewPassword();
@@ -296,7 +297,7 @@ async function viewTrip(r) {
   paintTrip(r);
 }
 function paintTrip(r) {
-  if (S.map && r.tab !== 'miejsca') { S.map.destroy(); S.map = null; }
+  if (S.map && r.tab !== 'miejsca') { S.map.destroy(); S.map = null; stopGeo(); }
   setTabs(r.id, r.tab);
   setTop(backTop('#', 'Wyjazdy', `<button class="avatar" data-act="go" data-to="#konto" aria-label="Twoje konto">${esc(initials(S.profile.display_name))}</button>`));
   if (r.tab === 'pulpit') return paintDashboard();
@@ -749,7 +750,9 @@ function paintPlaces() {
     <button class="fab" data-act="place-new">+ Miejsce</button>`;
   if (S.map) S.map.destroy();
   const v = S.mapView;
-  S.map = createMap($('#map'), { ...(v || { lat: 35.3, lng: 24.5, z: 5 }), onMarker: id => pinCard(id), onTap: () => pinCard(null) });
+  S.map = createMap($('#map'), { ...(v || { lat: 35.3, lng: 24.5, z: 5 }), onMarker: id => pinCard(id), onTap: () => pinCard(null), onLocate: () => locateMe(true) });
+  if (S.me) S.map.setMe(S.me);
+  if (LS.get('geo_on') && !S.geoWatch) locateMe(false);
   const ordered = day !== 'all' && day !== 'none';
   S.map.setMarkers(list.map((p, i) => ({ id: p.id, lat: p.lat, lng: p.lng, kind: p.kind, label: kindIcon(p.kind), title: p.name, muted: p.visited, badge: ordered ? i + 1 : null })));
   S.map.setPath(ordered ? list : []);
@@ -770,7 +773,7 @@ function pinCard(id) {
   const nav = placeNav(p);
   box.hidden = false;
   box.innerHTML = `<span class="kind-dot big" data-kind="${p.kind}">${kindIcon(p.kind)}</span>
-    <div class="pc-mid"><b>${esc(p.name)}</b><span>${esc([kindName(p.kind), p.day ? dayLabel(p.day) : '', p.visited ? 'zaliczone ✓' : ''].filter(Boolean).join(' · '))}</span></div>
+    <div class="pc-mid"><b>${esc(p.name)}</b><span>${esc([kindName(p.kind), p.day ? dayLabel(p.day) : '', S.me && p.lat != null ? fmtDistance(distanceKm(S.me, p)) + ' od Ciebie' : '', p.visited ? 'zaliczone ✓' : ''].filter(Boolean).join(' · '))}</span></div>
     <div class="pc-act">${nav ? `<a class="btn small" href="${esc(nav)}" target="_blank" rel="noopener">Nawiguj</a>` : ''}<button class="btn small ghost" data-act="place" data-id="${p.id}">Więcej</button></div>`;
 }
 function openPlace(id) {
@@ -798,6 +801,7 @@ function openPlaceForm(id, preset = {}) {
     <label class="f">Link z Map Google<textarea class="i" name="link" rows="2" placeholder="Wklej link z „Udostępnij” w Mapach Google" autocomplete="off">${esc(p?.url && isGoogleMaps(p.url) ? p.url : '')}</textarea></label>
     <div class="sub" data-pick-note>${p?.lat != null ? 'Pinezka ustawiona. Możesz ją przesunąć, stukając w mapę.' : 'Nazwa i pinezka ustawią się same. Możesz też stuknąć w mapę.'}</div>
     <div class="map-box small" id="pickmap"></div>
+    <button type="button" class="link" data-act="pick-here">📍 Tu, gdzie jestem</button>
     <input type="hidden" name="lat" value="${p?.lat ?? ''}"><input type="hidden" name="lng" value="${p?.lng ?? ''}">
     <input type="hidden" name="address" value="${esc(p?.address || '')}">
     <label class="f">Nazwa<input class="i" name="name" maxlength="120" required value="${esc(p?.name || '')}" placeholder="np. Pałac w Knossos"></label>
@@ -892,6 +896,25 @@ async function fixMissingCoords() {
   }
   if (fixed) { cacheTrip(); S.mapView = null; if (route().tab === 'miejsca' && !$('#layer').innerHTML) paintPlaces(); toast(fixed === 1 ? 'Dodano pinezkę na mapie' : `Dodano pinezki: ${fixed}`); }
 }
+// Moja lokalizacja na mapie: tylko w telefonie, nigdzie nie wysyłamy. Śledzimy ją, dopóki jest otwarta zakładka Miejsca.
+const fmtDistance = km => km < 1 ? `${Math.round(km * 1000 / 10) * 10} m` : `${(km < 10 ? km.toFixed(1) : Math.round(km)).toString().replace('.', ',')} km`;
+function locateMe(center) {
+  if (!navigator.geolocation) return toast('Ten telefon nie udostępnia lokalizacji.');
+  S.geoCenter = center;
+  if (S.me && center) S.map?.setView(S.me.lat, S.me.lng, Math.max(S.map.zoom, 14));
+  if (S.geoWatch) return;
+  S.geoWatch = navigator.geolocation.watchPosition(pos => {
+    S.me = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy, at: Date.now() };
+    LS.set('geo_on', true);
+    S.map?.setMe(S.me);
+    if (S.geoCenter) { S.geoCenter = false; S.map?.setView(S.me.lat, S.me.lng, Math.max(S.map.zoom, 14)); }
+  }, err => {
+    stopGeo();
+    if (err.code === 1) { LS.del('geo_on'); if (center) toast('Brak zgody na lokalizację. Włączysz ją w Ustawieniach telefonu → Prywatność → Lokalizacja.', 5000); }
+    else if (center) toast('Nie udało się ustalić lokalizacji. Spróbuj na zewnątrz.');
+  }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
+}
+function stopGeo() { if (S.geoWatch != null) navigator.geolocation.clearWatch(S.geoWatch); S.geoWatch = null; }
 let linkTimer;
 document.addEventListener('input', ev => {
   const f = ev.target.closest('form[data-form=place]'); if (!f) return;
@@ -1152,6 +1175,18 @@ function maybeTour() {
 }
 
 const actions = {
+  'pick-here': el => {
+    const f = el.closest('form');
+    const here = (lat, lng) => { setPick(f, lat, lng, null, 'Pinezka w miejscu, w którym jesteś.'); f._map.setView(lat, lng, 16); };
+    if (S.me && Date.now() - (S.me.at || 0) < 60000) return here(S.me.lat, S.me.lng);
+    if (!navigator.geolocation) return toast('Ten telefon nie udostępnia lokalizacji.');
+    el.textContent = 'Ustalam lokalizację…';
+    navigator.geolocation.getCurrentPosition(pos => {
+      el.textContent = '📍 Tu, gdzie jestem';
+      setPick(f, pos.coords.latitude, pos.coords.longitude, null, 'Pinezka w miejscu, w którym jesteś.');
+      f._map.setView(pos.coords.latitude, pos.coords.longitude, 16);
+    }, () => { el.textContent = '📍 Tu, gdzie jestem'; toast('Nie udało się ustalić lokalizacji.'); }, { enableHighAccuracy: true, maximumAge: 30000, timeout: 20000 });
+  },
   'email-invite-cancel': async el => {
     const { error } = await sb.from('trip_email_invites').delete().eq('id', el.dataset.id);
     if (error) return toast(authError(error));

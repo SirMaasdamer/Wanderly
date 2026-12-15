@@ -10,13 +10,14 @@ const tileUrl = CARTO_KEY
   ? (z, x, y) => `https://basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}@2x.png?key=${encodeURIComponent(CARTO_KEY)}`
   : (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
 
-export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker } = {}) {
+export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker, onLocate } = {}) {
   el.classList.add('map'); if (!CARTO_KEY) el.classList.add('osm');
-  el.innerHTML = `<div class="map-pane"><div class="map-tiles"></div><svg class="map-path" aria-hidden="true"><polyline/></svg><div class="map-pins"></div></div>
-    <div class="map-zoom"><button type="button" data-z="1" aria-label="Przybliż">+</button><button type="button" data-z="-1" aria-label="Oddal">−</button></div>
+  el.innerHTML = `<div class="map-pane"><div class="map-tiles"></div><svg class="map-path" aria-hidden="true"><polyline/></svg><div class="map-me" hidden><i></i><b></b></div><div class="map-pins"></div></div>
+    <div class="map-zoom"><button type="button" data-z="1" aria-label="Przybliż">+</button><button type="button" data-z="-1" aria-label="Oddal">−</button>${onLocate ? '<button type="button" class="loc" data-loc aria-label="Moja lokalizacja"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>' : ''}</div>
     <div class="map-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> ${CARTO_KEY ? '© <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>' : ''}</div>`;
   const pane = el.querySelector('.map-pane'), tilesEl = el.querySelector('.map-tiles'), pinsEl = el.querySelector('.map-pins');
-  const pathEl = el.querySelector('.map-path polyline');
+  const pathEl = el.querySelector('.map-path polyline'), meEl = el.querySelector('.map-me');
+  let me = null;
   let zoom = z, c = project(lat, lng, z), markers = [], selected = null, path = [];
   const tiles = new Map();
   const size = () => ({ w: el.clientWidth || 320, h: el.clientHeight || 240 });
@@ -39,6 +40,12 @@ export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker }
     }
     for (const [k, img] of tiles) if (!need.has(k)) { img.remove(); tiles.delete(k); }
     pathEl.setAttribute('points', path.map(q => { const p = project(q.lat, q.lng, zoom); return `${(p.x - ox).toFixed(1)},${(p.y - oy).toFixed(1)}`; }).join(' '));
+    if (me) {
+      const p = project(me.lat, me.lng, zoom), mpp = 156543.03392 * Math.cos(me.lat * Math.PI / 180) / 2 ** zoom;
+      const r = Math.min(400, Math.max(9, (me.acc || 0) / mpp));
+      meEl.hidden = false; meEl.style.transform = `translate(${p.x - ox}px,${p.y - oy}px)`;
+      const ring = meEl.querySelector('i'); ring.style.width = ring.style.height = `${2 * r}px`; ring.style.margin = `${-r}px 0 0 ${-r}px`;
+    }
     for (const m of markers) {
       const p = project(m.lat, m.lng, zoom);
       m.el.style.transform = `translate(${p.x - ox}px,${p.y - oy}px)`;
@@ -72,6 +79,7 @@ export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker }
     if (v) setView(v.lat, v.lng, v.z);
   }
   function select(id) { selected = id; render(); }
+  function setMe(pos) { me = pos && Number.isFinite(pos.lat) ? pos : null; meEl.hidden = !me; render(); }
   function setPath(points) { path = (points || []).filter(q => Number.isFinite(q.lat) && Number.isFinite(q.lng)); render(); }
 
   // ----- gesty -----
@@ -128,10 +136,13 @@ export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker }
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', e => { pts.delete(e.pointerId); pinch = null; start = null; pane.style.transform = ''; render(); });
   el.addEventListener('wheel', e => { e.preventDefault(); const p = rel(e); zoomAt(e.deltaY < 0 ? 1 : -1, p.x, p.y); }, { passive: false });
-  el.querySelector('.map-zoom').addEventListener('click', e => { const b = e.target.closest('[data-z]'); if (b) zoomAt(Number(b.dataset.z)); });
+  el.querySelector('.map-zoom').addEventListener('click', e => {
+    const b = e.target.closest('[data-z]'); if (b) zoomAt(Number(b.dataset.z));
+    if (e.target.closest('[data-loc]')) onLocate?.();
+  });
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => render()) : null;
   ro?.observe(el);
 
   render();
-  return { setView, setMarkers, setPath, fit, select, center, zoomAt, get zoom() { return zoom; }, destroy() { ro?.disconnect(); el.innerHTML = ''; } };
+  return { setView, setMarkers, setPath, setMe, fit, select, center, zoomAt, get zoom() { return zoom; }, destroy() { ro?.disconnect(); el.innerHTML = ''; } };
 }

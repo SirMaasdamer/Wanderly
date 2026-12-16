@@ -7,7 +7,7 @@ import { loadWeather, weatherCard } from './weather.js';
 import { pushSection, pushActions } from './push.js';
 import { paintSummary, paintCountry, extraActions, extraForms, attachReceipt, receiptField } from './extras.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
-  safeFileName, fileKind, fmtSize, guessMime, distanceKm, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, mapsQueryCandidates, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES } from './logic.js';
+  safeFileName, fileKind, fmtSize, guessMime, distanceKm, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, mapsQueryCandidates, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES, passwordProblem, PASSWORD_MIN } from './logic.js';
 
 const CFG = window.APP_CONFIG;
 const APP_URL = location.origin + location.pathname;
@@ -37,6 +37,8 @@ const isOrganizer = () => myMember()?.role === 'organizer';
 // ===================== Ikony =====================
 const I = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 5.2A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.7 3.6M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>',
   home: '<svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/></svg>',
   wallet: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.2"/></svg>',
   list: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
@@ -165,6 +167,15 @@ async function render() {
   }
 }
 
+// Pole hasła z przyciskiem „pokaż / ukryj” (przełącza type password ↔ text, akcja pw-toggle)
+function pwField(label, autocomplete, hint = '') {
+  return `<label class="f">${label}<span class="pw"><input class="i" name="password" type="password" autocomplete="${autocomplete}"
+    ${autocomplete === 'new-password' ? `minlength="${PASSWORD_MIN}"` : ''} required autocapitalize="off" spellcheck="false">
+    <button type="button" class="pw-eye" data-act="pw-toggle" aria-label="Pokaż hasło" aria-pressed="false">${I.eye}</button></span>
+    ${hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
+}
+const PW_HINT = `Co najmniej ${PASSWORD_MIN} znaków, litery i cyfry.`;
+
 function viewAuth() {
   setTabs(null); setTop('');
   const m = S.authMode, inv = LS.get('invite');
@@ -184,7 +195,7 @@ function viewAuth() {
   <form class="form" data-form="auth" novalidate>
     ${m === 'signup' ? `<label class="f">Imię (tak zobaczy Cię ekipa)<input class="i" name="name" autocomplete="given-name" maxlength="40" required></label>` : ''}
     <label class="f">E-mail<input class="i" name="email" type="email" autocomplete="email" inputmode="email" required></label>
-    ${m !== 'reset' ? `<label class="f">Hasło<input class="i" name="password" type="password" autocomplete="${m === 'signup' ? 'new-password' : 'current-password'}" minlength="6" required></label>` : ''}
+    ${m === 'login' ? pwField('Hasło', 'current-password') : m === 'signup' ? pwField('Hasło', 'new-password', PW_HINT) : ''}
     ${S.authMsg ? `<div class="${S.authMsg.ok ? 'ok' : 'err'}" role="alert">${esc(S.authMsg.text)}</div>` : ''}
     <button class="btn" type="submit">${m === 'login' ? 'Zaloguj się' : m === 'signup' ? 'Załóż konto' : 'Wyślij link'}</button>
     ${m === 'login' ? `<button type="button" class="link" data-act="auth-mode" data-mode="reset">Nie pamiętasz hasła?</button>` : ''}
@@ -215,8 +226,9 @@ function viewNewPassword() {
   setTabs(null); setTop('');
   $('#view').innerHTML = `
   <div class="welcome"><div class="logo" aria-hidden="true"></div><h1>Ustaw nowe hasło</h1><p>Wpisz nowe hasło do konta Wanderly.</p></div>
-  <form class="form" data-form="new-password">
-    <label class="f">Nowe hasło<input class="i" name="password" type="password" autocomplete="new-password" minlength="6" required></label>
+  <form class="form" data-form="new-password" novalidate>
+    ${pwField('Nowe hasło', 'new-password', PW_HINT)}
+    <p class="err" data-err role="alert"></p>
     <button class="btn" type="submit">Zapisz hasło</button>
   </form>`;
 }
@@ -1331,7 +1343,26 @@ const actions = {
   'close-sheet': (el, ev) => { if (ev.target === el) closeSheet(); },
   'auth-mode': el => { S.authMode = el.dataset.mode; S.authMsg = null; viewAuth(); },
   'theme': el => { window.THEME.set(el.dataset.v); viewAccount(); },
-  'logout': async () => { await sb.auth.signOut(); localStorage.removeItem('wly_trips'); try { await caches.delete(TICKET_CACHE); } catch {} },
+  'pw-toggle': el => {
+    const input = el.closest('.pw')?.querySelector('input'); if (!input) return;
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    el.setAttribute('aria-pressed', String(show));
+    el.setAttribute('aria-label', show ? 'Ukryj hasło' : 'Pokaż hasło');
+    el.innerHTML = show ? I.eyeOff : I.eye;
+  },
+  // Wylogowanie czyści z telefonu dane wyjazdów (kopie, zaproszenia, kolejkę zmian, bilety offline);
+  // zostają tylko ustawienia wyglądu i samouczka. Niewysłane zmiany: najpierw pytamy.
+  'logout': async el => {
+    const n = queued().length;
+    if (n && !el.dataset.sure) { el.dataset.sure = '1'; el.textContent = `Masz ${n} niewysłanych zmian. Wylogować mimo to?`; return; }
+    busy(el, true);
+    await sb.auth.signOut();
+    const keep = k => k === 'wly_theme' || k === 'wly_noinstall' || k.startsWith('wly_tour_');
+    try { for (const k of Object.keys(localStorage)) if (k.startsWith('wly_') && !keep(k)) localStorage.removeItem(k); } catch {}
+    try { await caches.delete(TICKET_CACHE); } catch {}
+    banner();
+  },
   'invite': () => openInvite(),
   'new-link': () => openInvite(true),
   'share': async () => {
@@ -1541,7 +1572,11 @@ const forms = {
     let res;
     if (m === 'login') res = await sb.auth.signInWithPassword({ email, password: d.password });
     else if (m === 'signup') {
-      if (!d.name?.trim()) { S.authMsg = { text: 'Podaj imię.' }; return viewAuth(); }
+      // błąd przed wysłaniem: pokazujemy komunikat, ale zostawiamy wpisane imię i e-mail
+      const again = text => { S.authMsg = { text }; viewAuth(); const g = $('form[data-form=auth]'); if (g) { g.name.value = d.name || ''; g.email.value = email; } };
+      if (!d.name?.trim()) return again('Podaj imię.');
+      const bad = passwordProblem(d.password);
+      if (bad) return again(bad);
       res = await sb.auth.signUp({ email, password: d.password, options: { data: { display_name: d.name.trim() }, emailRedirectTo: APP_URL } });
       if (!res.error && !res.data.session) { S.authMode = 'login'; S.authMsg = { ok: true, text: 'Konto założone. Kliknij link w mailu od Wanderly, a potem zaloguj się tutaj.' }; return viewAuth(); }
     } else {
@@ -1552,8 +1587,10 @@ const forms = {
     S.authMsg = null;
   },
   async 'new-password'(f, btn) {
-    const { error } = await sb.auth.updateUser({ password: new FormData(f).get('password') });
-    if (error) { busy(btn, false); return toast(authError(error)); }
+    const password = new FormData(f).get('password'), bad = passwordProblem(password);
+    if (bad) { f.querySelector('[data-err]').textContent = bad; return busy(btn, false); }
+    const { error } = await sb.auth.updateUser({ password });
+    if (error) { busy(btn, false); f.querySelector('[data-err]').textContent = authError(error); return; }
     toast('Hasło zmienione'); go('#');
   },
   async 'new-trip'(f, btn) {

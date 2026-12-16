@@ -13,17 +13,22 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 
 ## Baza (Supabase, projekt `wanderly`, ref `kgooatbwgpnfabrmuwzl`, eu-central-1)
 - Dostęp do wyjazdu ma tylko zalogowany uczestnik (`trip_members`), pilnują tego polityki RLS
-  z funkcjami `private.is_member` / `private.is_organizer`.
+  z funkcjami `private.is_member` / `private.is_organizer`. W `trip_members` zalogowani mogą zmieniać tylko
+  kolumny `display_name` i `role` (grant na kolumny): `user_id` i `trip_id` zmieniają wyłącznie funkcje.
+- Tabele w `private` też mają włączony RLS (bez polityk; czytają je tylko funkcje jako właściciel `postgres`).
+  Funkcji `private.is_member`, `is_organizer`, `member_trip` nie odbieraj prawa wykonania: używają ich polityki.
 - Zakładanie wyjazdu, zaproszenia i dołączanie: funkcje `create_trip`, `create_invite`, `invite_info`, `join_trip`.
   Baza trzyma tylko skrót SHA-256 tokenu zaproszenia; token jest wyłącznie w linku (`#z=…`).
 - Zaproszenia po e-mailu: `trip_email_invites` + `invite_by_email`, `my_invites`, `answer_email_invite` (dopasowanie
-  po adresie konta; maili nie wysyłamy, zaproszenie widać na liście wyjazdów). Na telefonie logowanie po dodaniu ikony,
+  po potwierdzonym adresie konta, `private.my_email()`; maili nie wysyłamy, zaproszenie widać na liście wyjazdów). Na telefonie logowanie po dodaniu ikony,
   w aplikacji „Mam zaproszenie” przyjmuje wklejony link.
 - Koszty zapisuje funkcja `save_expense` (koszt + udziały w jednej transakcji, suma udziałów = `amount_pln`).
-  Kursy walut: `fx_rate(waluta, data)` pyta NBP (tabela A, rozszerzenie `http`) i trzyma wynik w `private.fx_rates`.
+  Kursy walut: `fx_rate(waluta, data)` pyta NBP (tabela A, rozszerzenie `http`) i trzyma wynik w `private.fx_rates`;
+  najwyżej 100 pobrań z NBP dziennie na osobę (`private.fx_log`, odpowiedzi z pamięci się nie liczą).
 - Miejsca: tabela `places`; wyszukiwanie `geocode(tekst, lat, lng)` przez Nominatim (User-Agent Wanderly, 1 zapytanie/s,
-  pamięć 30 dni w `private.geocode_cache`). Główna droga dodawania: link z Map Google; krótkie linki (maps.app.goo.gl)
+  w kolejce najwyżej 3 s czekania, pamięć 30 dni w `private.geocode_cache`). Główna droga dodawania: link z Map Google; krótkie linki (maps.app.goo.gl)
   rozwija `resolve_maps_link(url)` (tylko adresy Google Maps), a współrzędne i nazwę wyciąga `logic.js`.
+  Wzorzec domen Google jest w dwóch miejscach i musi być taki sam: `isGoogleMaps` (logic.js) i `resolve_maps_link`.
   Mapa w `web/map.js` bez bibliotek, kafelki CARTO Voyager @2x (w CSP `img-src`, podpis © OpenStreetMap © CARTO).
 - Bilety: tabela `tickets` (plik, kod, link, dzień, miejsce, `is_private` = widzi tylko autor) i prywatny kubełek
   `tickets` (ścieżka `<wyjazd>/<uuid>/<nazwa>`; dostęp do pliku daje wpis w tabeli, więc najpierw wpis, potem wysyłka).
@@ -34,16 +39,25 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 - Pogoda: `web/weather.js` (Open-Meteo forecast + archiwum rok wcześniej, w CSP `connect-src`).
 - Paragony: `expenses.receipt_path` + prywatny kubełek `receipts` (dostęp przez wpis kosztu). Szablony list: `list_templates` (własne),
   gotowe w `web/extras.js`. Ściągawki krajów: `web/countries.js` (dane statyczne, `trips.country`).
-- Powiadomienia: `push_subscriptions` (zapis przez `save_push_subscription`), funkcja Edge `daily-push`
+- Powiadomienia: `push_subscriptions` (zapis przez `save_push_subscription`, tylko adresy usług push przeglądarek:
+  `private.push_endpoint_ok` w bazie i `PUSH_HOST` w funkcji, oba wzorce takie same), funkcja Edge `daily-push`
   (`supabase/functions/daily-push`, verify_jwt=false, własna autoryzacja): szyfrowanie Web Push i VAPID bez bibliotek.
   Klucze VAPID generuje funkcja przy pierwszym użyciu (prywatny w Vault, publiczny w `app_config`), sekret harmonogramu
-  `push_cron_secret` w Vault; pg_cron `wanderly-daily-push` woła funkcję codziennie o 7:00 UTC. Kod funkcji w repo = wdrożony.
+  `push_cron_secret` w Vault; pg_cron `wanderly-daily-push` woła funkcję codziennie o 7:00 UTC. Test powiadomień najwyżej
+  raz na minutę (`push_test_slot`, tylko dla service_role). Błędy funkcja zwraca ogólnym komunikatem, szczegóły są w logach.
+  Kod funkcji w repo = wdrożony.
 - Zgłoszenia: tabela `feedback` (każdy widzi swoje), autor aplikacji w `private.admins` (wpisany ręcznie, poza migracjami)
   widzi wszystkie przez `feedback_all()` i odpowiada przez `feedback_answer()`.
 - Kwoty w logice liczymy w groszach (`cents`), żeby rozliczenie zawsze się sumowało.
 - Migracje zapisuj w `supabase/migrations/<wersja>_<nazwa>.sql` dokładnie tak, jak zostały zastosowane
   (wersja z `supabase_migrations.schema_migrations`).
 - Po każdej migracji: test RLS na dwóch-trzech udawanych użytkownikach w transakcji z `rollback` i przegląd advisorów.
+
+## Konta i hasła
+- Nowe hasło: co najmniej 10 znaków, litery i cyfry: `passwordProblem()` w logic.js, to samo ustawione w Supabase Auth
+  (Authentication → Sign In / Providers → Email). Pola haseł przez `pwField()` w app.js (przycisk pokaż/ukryj, `pw-toggle`).
+- Wylogowanie czyści z telefonu wszystkie klucze `wly_` (kopie wyjazdów, zaproszenia, kolejkę zmian) i bilety offline;
+  zostają tylko `wly_theme`, `wly_noinstall` i `wly_tour_…`. Przy niewysłanych zmianach najpierw pyta.
 
 ## Publikacja
 - Testy przed commitem: `npm test`. W testach przeglądarkowych (Playwright sync) czekaj przez `page.wait_for_timeout`,

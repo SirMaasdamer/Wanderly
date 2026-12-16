@@ -96,11 +96,22 @@ export function inviteFromHash(hash) {
   return m ? m[1] : null;
 }
 
+// Hasło przy zakładaniu konta i zmianie: co najmniej 10 znaków, litery i cyfry (to samo ustawione w Supabase Auth)
+export const PASSWORD_MIN = 10;
+export function passwordProblem(p) {
+  const s = String(p || '');
+  if (s.length < PASSWORD_MIN) return `Hasło musi mieć co najmniej ${PASSWORD_MIN} znaków.`;
+  if (!/\p{L}/u.test(s) || !/\d/.test(s)) return 'Hasło musi zawierać litery i cyfry.';
+  return '';
+}
+
 export function authError(e) {
   const m = String(e?.message || e || '');
   if (/Invalid login credentials/i.test(m)) return 'Nieprawidłowy e-mail lub hasło.';
   if (/already registered|already been registered/i.test(m)) return 'Konto z tym adresem już istnieje. Zaloguj się.';
-  if (/Password should be at least/i.test(m)) return 'Hasło musi mieć co najmniej 6 znaków.';
+  if (/Password should be at least/i.test(m)) return `Hasło musi mieć co najmniej ${(/at least (\d+)/i.exec(m) || [])[1] || PASSWORD_MIN} znaków.`;
+  if (/Password should contain/i.test(m)) return 'Hasło musi zawierać litery i cyfry.';
+  if (/known to be weak|pwned|leaked/i.test(m)) return 'To hasło wyciekło kiedyś z innego serwisu. Wybierz inne.';
   if (/Email not confirmed/i.test(m)) return 'Najpierw potwierdź adres: kliknij link w mailu od Wanderly.';
   if (/rate limit|too many/i.test(m)) return 'Za dużo prób w krótkim czasie. Spróbuj za kilka minut.';
   if (/invalid.*email|Unable to validate email/i.test(m)) return 'Sprawdź adres e-mail.';
@@ -245,7 +256,8 @@ export function distanceKm(a, b) {
 
 // ===================== Linki z Google Maps =====================
 export const extractUrl = text => (/https?:\/\/[^\s<>"']+/i.exec(String(text || '')) || [])[0] || null;
-export const isGoogleMaps = url => /^https:\/\/(maps\.app\.goo\.gl\/|goo\.gl\/maps\/|(www\.|maps\.)?google\.[a-z.]{2,8}\/maps|maps\.google\.[a-z.]{2,8}(\/|\?|$))/i.test(url || '');
+// Ten sam wzorzec sprawdza w bazie resolve_maps_link: tylko domeny Google (google.pl, google.com, google.co.uk, google.com.br…)
+export const isGoogleMaps = url => /^https:\/\/(maps\.app\.goo\.gl\/|goo\.gl\/maps\/|((www|maps)\.)?google\.(com?\.)?[a-z]{2,3}\/maps|maps\.google\.(com?\.)?[a-z]{2,3}(\/|\?|$))/i.test(url || '');
 // Nazwa miejsca z adresu: /maps/place/<Nazwa>/… albo ?q=<nazwa> (gdy to nie współrzędne)
 export function mapsName(urls) {
   for (const u of [].concat(urls || [])) {

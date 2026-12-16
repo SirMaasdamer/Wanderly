@@ -47,7 +47,8 @@ export const pushActions = {
     el.disabled = true;
     const { data, error } = await sb.functions.invoke('daily-push', { body: { mode: 'test' } });
     el.disabled = false;
-    if (error || !data?.sent) toast('Nie udało się wysłać testu. Spróbuj wyłączyć i włączyć powiadomienia.', 4000);
+    if (error?.context?.status === 429) toast('Test można wysłać raz na minutę.');
+    else if (error || !data?.sent) toast('Nie udało się wysłać testu. Spróbuj wyłączyć i włączyć powiadomienia.', 4000);
     else toast('Wysłano. Powiadomienie powinno zaraz się pojawić.');
   },
   'push-off': async el => {

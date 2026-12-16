@@ -137,6 +137,10 @@ t('google maps links', () => {
   assert.ok(L.isGoogleMaps('https://maps.app.goo.gl/AbC123xyz'));
   assert.ok(L.isGoogleMaps('https://www.google.com/maps/place/X/@1,2,3z'));
   assert.ok(!L.isGoogleMaps('https://maps.app.goo.gl.evil.com/x'));
+  for (const u of ['https://goo.gl/maps/xyz', 'https://google.pl/maps?q=x', 'https://www.google.co.uk/maps/@1,2,3z',
+    'https://www.google.com.br/maps', 'https://maps.google.com/?q=50,19', 'https://maps.google.pl/maps?ll=1,2']) assert.ok(L.isGoogleMaps(u), u);
+  for (const u of ['https://google.evil.com/maps', 'https://maps.google.evil.io/', 'https://google.com@evil.com/maps',
+    'https://google.com.evil.com/maps', 'http://google.com/maps']) assert.ok(!L.isGoogleMaps(u), u);
   assert.equal(L.mapsName(['https://maps.app.goo.gl/x', 'https://www.google.com/maps/place/Elafonisi+Beach/@35.27,23.54,15z']), 'Elafonisi Beach');
   assert.equal(L.mapsName('https://www.google.com/maps?q=Knossos+Palace&ucbcb=1'), 'Knossos Palace');
   assert.equal(L.mapsName('https://www.google.com/maps?q=35.3,25.16'), null);
@@ -197,6 +201,17 @@ t('mapsQueryCandidates', () => {
   assert.deepEqual(L.mapsQueryCandidates('Elafonisi Beach'), ['Elafonisi Beach']);
   assert.deepEqual(L.mapsQueryCandidates('Balos, 734 00, Grecja'), ['Balos', 'Balos, 734 00, Grecja']);
   assert.deepEqual(L.mapsQueryCandidates(''), []);
+});
+
+t('passwordProblem', () => {
+  assert.equal(L.passwordProblem('krotkie1'), 'Hasło musi mieć co najmniej 10 znaków.');
+  assert.equal(L.passwordProblem('samelitery'), 'Hasło musi zawierać litery i cyfry.');
+  assert.equal(L.passwordProblem('1234567890'), 'Hasło musi zawierać litery i cyfry.');
+  assert.equal(L.passwordProblem('żółwie2026'), '');
+});
+t('authError hasła', () => {
+  assert.equal(L.authError({ message: 'Password should be at least 10 characters.' }), 'Hasło musi mieć co najmniej 10 znaków.');
+  assert.equal(L.authError({ message: 'Password should contain at least one character of each: abc, 123' }), 'Hasło musi zawierać litery i cyfry.');
 });
 
 console.log(`logic: ${n} testów OK`);

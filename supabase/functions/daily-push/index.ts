@@ -1,7 +1,7 @@
 // Wanderly: powiadomienia push (Web Push, szyfrowanie aes128gcm wg RFC 8291, podpis VAPID ES256) bez zewnętrznych bibliotek.
 // Tryby (POST JSON):
 //   {mode:"key"}   – zalogowany użytkownik: zwraca publiczny klucz VAPID (przy pierwszym razie generuje parę kluczy)
-//   {mode:"test"}  – zalogowany użytkownik: testowe powiadomienie na jego urządzenia
+//   {mode:"test"}  – zalogowany użytkownik: testowe powiadomienie na jego urządzenia (najwyżej raz na minutę)
 //   {mode:"daily"} – harmonogram (nagłówek x-cron-secret): poranne podsumowanie dla każdego użytkownika
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -70,7 +70,10 @@ async function encrypt(payload: Uint8Array, p256dh: string, authSecret: string) 
   return cat(salt, rs, new Uint8Array([asPub.length]), asPub, ct);
 }
 type Sub = { id: string; user_id: string; endpoint: string; p256dh: string; auth: string };
+// Wysyłamy tylko do usług push przeglądarek (ten sam wzorzec sprawdza w bazie private.push_endpoint_ok).
+const PUSH_HOST = /^https:\/\/(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)\//i;
 async function send(sub: Sub, msg: { title: string; body: string; url?: string; tag?: string }) {
+  if (!PUSH_HOST.test(sub.endpoint)) { await db.from("push_subscriptions").delete().eq("id", sub.id); return 400; }
   const body = await encrypt(enc.encode(JSON.stringify(msg)), sub.p256dh, sub.auth);
   const r = await fetch(sub.endpoint, { method: "POST", body, headers: {
     "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", TTL: "43200", Urgency: "normal",
@@ -135,6 +138,9 @@ Deno.serve(async (req) => {
     if (!u?.user) return json({ error: "Zaloguj się" }, 401);
     if (body.mode === "key") return json({ key: (await getVapid()).pub });
     if (body.mode === "test") {
+      const slot = await db.rpc("push_test_slot", { p_user: u.user.id });
+      if (slot.error) throw slot.error;
+      if (slot.data !== true) return json({ error: "Test można wysłać raz na minutę" }, 429);
       const { data: subs } = await db.from("push_subscriptions").select("*").eq("user_id", u.user.id);
       if (!subs?.length) return json({ error: "To urządzenie nie ma włączonych powiadomień" }, 400);
       const res = [];
@@ -143,7 +149,7 @@ Deno.serve(async (req) => {
     }
     return json({ error: "Nieznany tryb" }, 400);
   } catch (e) {
-    console.error(e);
-    return json({ error: String((e as Error)?.message || e) }, 500);
+    console.error(e);   // szczegóły tylko w logach funkcji
+    return json({ error: "Coś poszło nie tak. Spróbuj za chwilę." }, 500);
   }
 });

@@ -1,7 +1,7 @@
 // Service worker: aplikacja otwiera się także bez internetu.
 // Link z zaproszeniem trzyma token po „#”, więc nie trafia on do serwera strony.
 // Kasujemy tylko stare wersje aplikacji („wanderly-…”); bilety zapisane offline („wly-tickets”) zostają.
-const CACHE = 'wanderly-v14';
+const CACHE = 'wanderly-v15';
 const SHELL = ['./', 'app.js', 'logic.js', 'map.js', 'offline.js', 'plan.js', 'weather.js', 'extras.js', 'countries.js', 'push.js', 'theme.js', 'config.js', 'manifest.webmanifest',
   'vendor/supabase/supabase.mjs', 'vendor/fonts/PlusJakartaSans.woff2', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 const SCOPE = new URL('./', self.location).pathname;

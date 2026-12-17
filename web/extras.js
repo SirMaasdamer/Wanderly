@@ -1,5 +1,5 @@
 // Dodatki: zdjęcia paragonów, szablony list do spakowania, podsumowanie wyjazdu z eksportem i ściągawka o kraju.
-import { S, sb, $, LS, esc, toast, sheet, closeSheet, go, busy, repaint, loadTrip, money, shortDate, memberName, catOf, catIcon,
+import { S, sb, $, LS, esc, toast, sheet, closeSheet, closeAll, sheetNow, openViewer, go, busy, repaint, loadTrip, money, shortDate, memberName, catOf, catIcon,
   kindIcon, myMember, isOrganizer, authError, mutate, cacheTrip, APP_URL } from './app.js';
 import { fmtMoney, plural, summarize, balances, spendByDay, expensesCsv, safeFileName, tripDays, fmtRange } from './logic.js';
 import { createMap } from './map.js';
@@ -37,14 +37,14 @@ export async function attachReceipt(expenseId, file) {
   if (up.error) { await sb.from('expenses').update({ receipt_path: null }).eq('id', expenseId); throw up.error; }
 }
 async function openReceipt(e) {
-  $('#layer').insertAdjacentHTML('beforeend', `<div class="viewer" role="dialog" aria-modal="true"><div class="viewer-top">
+  const v = openViewer(`<div class="viewer" role="dialog" aria-modal="true"><div class="viewer-top">
     <button class="btn small ghost" data-act="viewer-close">Zamknij</button><b>Paragon: ${esc(e.title)}</b><span></span></div>
     <div class="viewer-body"><p class="sub">Otwieram…</p></div></div>`);
-  const body = $('.viewer .viewer-body');
+  const body = v.querySelector('.viewer-body');
   const { data, error } = await sb.storage.from('receipts').download(e.receipt_path);
-  if (!$('.viewer')) return;
+  if (!v.isConnected) return;
   if (error) { body.innerHTML = `<p class="err">${esc(authError(error))}</p>`; return; }
-  const url = URL.createObjectURL(data); $('.viewer').dataset.url = url;
+  const url = URL.createObjectURL(data); v.dataset.url = url;
   body.innerHTML = data.type === 'application/pdf' ? `<iframe src="${url}" title="Paragon"></iframe>` : `<img src="${url}" alt="Paragon" data-act="viewer-zoom">`;
 }
 
@@ -72,14 +72,15 @@ const TPL = {
 };
 async function openTemplates() {
   sheet('<h2>Szablony list</h2><p class="sub">Wczytuję…</p>');
+  const pg = sheetNow();
   let mine = [];
   try { const { data } = await sb.from('list_templates').select('id, name, items').order('created_at', { ascending: false }); mine = data || []; } catch {}
   S.myTemplates = mine;
-  if (!$('#layer').innerHTML) return;
+  if (sheetNow() !== pg) return;
   sheet(`<h2>Wczytaj szablon</h2><p class="sub" style="margin-top:-6px">Dodaje rzeczy do listy „Do spakowania”. Rzeczy, które już są na liście, pominiemy.</p>
     <div class="tpl-list">${Object.entries(TPL).map(([k, t]) => `<button class="row-item" data-act="tpl-pick" data-k="${k}"><span class="mid"><b>${esc(t.name)}</b><span>${t.items.length} rzeczy</span></span><span>›</span></button>`).join('')}
     ${mine.map(t => `<button class="row-item" data-act="tpl-pick" data-mine="${t.id}"><span class="mid"><b>⭐ ${esc(t.name)}</b><span>Twój szablon · ${t.items.length} rzeczy</span></span><span>›</span></button>`).join('')}</div>
-    <button class="btn ghost" data-act="tpl-save">Zapisz obecną listę jako mój szablon</button>`);
+    <button class="btn ghost" data-act="tpl-save">Zapisz obecną listę jako mój szablon</button>`, { refresh: openTemplates });
 }
 function pickTemplate(items, name) {
   const mm = myMember()?.id;
@@ -207,7 +208,7 @@ export const extraForms = {
     if (!rows.length) return busy(btn, false);
     const r = await mutate({ op: 'insert', table: 'list_items', values: rows });
     if (r.error) return busy(btn, false);
-    S.items.push(...rows); cacheTrip(); S.listKind = 'pack'; S.dirty = false; closeSheet(); repaint(); toast(`Dodano ${rows.length} ${plural(rows.length, 'rzecz', 'rzeczy', 'rzeczy')}`);
+    S.items.push(...rows); cacheTrip(); S.listKind = 'pack'; S.dirty = false; closeAll(); repaint(); toast(`Dodano ${rows.length} ${plural(rows.length, 'rzecz', 'rzeczy', 'rzeczy')}`);
   },
   async 'tpl-save'(f, btn) {
     const name = String(new FormData(f).get('name') || '').trim(); if (!name) return busy(btn, false);

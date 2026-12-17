@@ -43,6 +43,7 @@ const I = {
   wallet: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.2"/></svg>',
   list: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   people: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2c2.9.3 5 2.7 5 5.8"/></svg>',
 };
 
@@ -52,7 +53,27 @@ function toast(msg, ms = 2600) {
   t.className = 'toast'; t.textContent = msg; t.setAttribute('role', 'status');
   document.body.append(t); setTimeout(() => t.remove(), ms);
 }
-function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
+// ===================== Nawigacja =====================
+// Każdy ekran to wpis w historii. Zakładki wyjazdu podmieniają wpis (wstecz nie skacze po zakładkach), podstrony go dodają.
+// NAV.stack odwzorowuje historię aplikacji, żeby „‹” w nagłówku cofał się, zamiast dokładać kolejny wpis.
+const normHash = h => (h && h !== '#' ? (h.startsWith('#') ? h : '#' + h) : '#');
+const NAV = { stack: [normHash(location.hash)], replace: false, scroll: new Map() };
+if (history.state?.wly) history.replaceState(null, '');
+function go(hash, { replace = false } = {}) {
+  hash = normHash(hash);
+  if (UI.pages.length) closeAll();
+  if (UI.popping) { UI.after = () => go(hash, { replace }); return; }
+  if (normHash(location.hash) === hash) { render(); return; }
+  NAV.replace = replace;
+  if (replace) location.replace(hash); else location.hash = hash;
+}
+// W górę: do ekranu nadrzędnego; jeśli to on był poprzedni, po prostu cofamy się w historii
+function goUp(to) {
+  to = normHash(to);
+  if (UI.pages.length) closeAll();
+  if (UI.popping) { UI.after = () => goUp(to); return; }
+  if (NAV.stack.length > 1 && NAV.stack.at(-2) === to) history.back(); else go(to, { replace: true });
+}
 function route() {
   const h = decodeURIComponent(location.hash.replace(/^#/, ''));
   const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|miejsca|ekipa|bilety|plan|podsumowanie|kraj))?$/.exec(h);
@@ -65,17 +86,131 @@ function setTabs(tripId, current) {
   const nav = $('#tabs');
   if (!tripId) { nav.hidden = true; return; }
   nav.hidden = false;
-  const t = (key, label, icon) => `<button class="tab" data-act="go" data-to="#w/${tripId}${key === 'pulpit' ? '' : '/' + key}" ${current === key ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
+  const t = (key, label, icon) => `<button class="tab" data-act="tab" data-to="#w/${tripId}${key === 'pulpit' ? '' : '/' + key}" ${current === key ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
   $('#tabs-in').innerHTML = t('pulpit', 'Pulpit', I.home) + t('koszty', 'Koszty', I.wallet) + t('listy', 'Listy', I.list) + t('miejsca', 'Miejsca', I.pin) + t('ekipa', 'Ekipa', I.people);
 }
-const brandTop = () => `<div class="brand"><i aria-hidden="true"></i>Wanderly</div>
-  ${S.profile ? `<button class="avatar" data-act="go" data-to="#konto" aria-label="Twoje konto">${esc(initials(S.profile.display_name))}</button>` : ''}`;
-const backTop = (to, label = 'Wstecz', right = '') => `<button class="back" data-act="go" data-to="${esc(to)}">${I.back}${esc(label)}</button>${right}`;
-function sheet(html) {
-  $('#layer').innerHTML = `<div class="sheet-bg" data-act="close-sheet"><div class="sheet" role="dialog" aria-modal="true">${html}</div></div>`;
-  $('#layer .sheet input')?.focus();
+const avatarBtn = () => S.profile ? `<button class="avatar" data-act="go" data-to="#konto" aria-label="Twoje konto">${esc(initials(S.profile.display_name))}</button>` : '';
+const brandTop = () => `<div class="brand"><i aria-hidden="true"></i>Wanderly</div>${avatarBtn()}`;
+const backTop = (to, label = 'Wstecz', right = '') => `<button class="back" data-act="up" data-to="${esc(to)}">${I.back}<span>${esc(label)}</span></button>${right}`;
+
+// ===================== Okienka =====================
+// Okienko otwarte z innego okienka jest kolejnym poziomem: „‹” wraca do poprzedniego, ✕, stuknięcie w tło i przeciągnięcie
+// w dół zamykają wszystkie. Każdy poziom ma wpis w historii, więc przycisk lub gest „wstecz” w telefonie zamyka okienko,
+// zamiast wychodzić z ekranu. Wpisane, niezapisane dane nie znikają po przypadkowym stuknięciu: najpierw pytamy.
+const UI = { pages: [], nest: false, popping: 0, after: null, timer: null };
+const topPage = () => UI.pages.at(-1);
+const sheetNow = topPage;
+function histPush() { history.pushState({ wly: UI.pages.length }, ''); }
+function histBack(n) {
+  if (n <= 0) return;
+  UI.popping++;
+  clearTimeout(UI.timer); UI.timer = setTimeout(settle, 800);
+  history.go(-n);
 }
-function closeSheet() { $('#layer').innerHTML = ''; if (S.dirty) { S.dirty = false; render(); } }
+function settle() {
+  UI.popping = 0; clearTimeout(UI.timer);
+  const f = UI.after; UI.after = null; if (f) f();
+}
+function sheet(html, opts = {}) {
+  const nest = UI.nest; UI.nest = false;
+  let bg = $('#layer > .sheet-bg');
+  const top = topPage(), fresh = !bg || top?.kind !== 'sheet';
+  if (!bg) {
+    $('#layer').insertAdjacentHTML('beforeend', '<div class="sheet-bg" data-act="close-sheet"><div class="sheet" role="dialog" aria-modal="true"></div></div>');
+    bg = $('#layer > .sheet-bg');
+  }
+  const box = bg.firstElementChild;
+  let page = top;
+  if (fresh || nest) {
+    if (top?.kind === 'sheet') { top.scroll = top.el.querySelector('.sheet-body')?.scrollTop || 0; top.el.hidden = true; }
+    const el = document.createElement('div'); el.className = 'sheet-page';
+    if (!fresh) el.classList.add('fwd');
+    box.append(el);
+    page = { kind: 'sheet', el }; UI.pages.push(page); histPush();
+  }
+  page.dirty = false; page.refresh = opts.refresh || (fresh || nest ? null : page.refresh); page.key = opts.key || (fresh || nest ? null : page.key);
+  const prev = UI.pages[UI.pages.indexOf(page) - 1];
+  const prevTitle = prev?.kind === 'sheet' ? prev.el.querySelector('.sheet-body h2')?.textContent.trim() : '';
+  page.el.innerHTML = `<div class="sheet-bar">${prev?.kind === 'sheet' ? `<button type="button" class="sheet-back" data-act="sheet-back">${I.back}<span>${esc(prevTitle || 'Wstecz')}</span></button>` : '<span></span>'}
+    <button type="button" class="sheet-x" data-act="sheet-x" aria-label="Zamknij">${I.close}</button></div><div class="sheet-body">${html}</div>`;
+  // Główny przycisk formularza zawsze widoczny na dole okienka (bez przewijania długich formularzy)
+  const form = page.el.querySelector('.sheet-body form.form:not([data-nofoot])');
+  const main = form && [...form.children].find(x => x.matches('button[type=submit].btn:not(.small)'));
+  if (main) {
+    form.id = form.id || 'f' + Math.random().toString(36).slice(2, 9);
+    main.setAttribute('form', form.id);
+    const foot = document.createElement('div'); foot.className = 'sheet-foot'; foot.append(main);
+    page.el.append(foot); page.el.classList.add('has-foot');
+  }
+  box.setAttribute('aria-label', page.el.querySelector('.sheet-body h2')?.textContent.trim() || 'Okienko');
+  page.el.querySelector('[autofocus]')?.focus();
+}
+// Zdejmuje najwyższy poziom (tylko ekran, bez historii)
+function dropPage(refresh) {
+  const p = UI.pages.pop(); if (!p) return;
+  if (p.kind === 'viewer' && p.el.dataset.url) URL.revokeObjectURL(p.el.dataset.url);
+  p.el.remove();
+  const q = topPage();
+  if (!UI.pages.some(x => x.kind === 'sheet')) $('#layer > .sheet-bg')?.remove();
+  if (!q) { $('#layer').innerHTML = ''; if (S.dirty) { S.dirty = false; rerender(); } return; }
+  if (q.kind === 'sheet' && q.el.hidden) {
+    q.el.hidden = false; q.el.classList.remove('fwd', 'bwd'); void q.el.offsetWidth; q.el.classList.add('bwd');
+    if (refresh && q.refresh) q.refresh();
+    const body = q.el.querySelector('.sheet-body'); if (body) body.scrollTop = q.scroll || 0;
+  }
+}
+// Po zapisie lub usunięciu: wraca do poprzedniego okienka (z odświeżonymi danymi) albo zamyka okienko
+function closeSheet() { if (!UI.pages.length) return; dropPage(true); histBack(1); }
+function closeAll() { const n = UI.pages.length; while (UI.pages.length) dropPage(false); histBack(n); }
+// Niezapisane zmiany: pierwsze stuknięcie zamienia przycisk w „Odrzuć zmiany”, drugie zamyka
+function confirmDiscard(btn) {
+  const p = topPage(); if (!p?.dirty) return true;
+  const own = !!btn?.matches?.('.sheet-back, .sheet-x'), b = own ? btn : p.el.querySelector('.sheet-x');
+  if (!b) return true;
+  if (own && b.dataset.armed) return true;
+  if (!b.dataset.armed) { b.dataset.armed = '1'; b.dataset.html = b.innerHTML; b.classList.add('arm'); b.textContent = 'Odrzuć zmiany'; }
+  p.el.closest('.sheet')?.animate?.([{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }], { duration: 240 });
+  clearTimeout(b._t); b._t = setTimeout(() => { if (b.isConnected && b.dataset.armed) { delete b.dataset.armed; b.classList.remove('arm'); b.innerHTML = b.dataset.html; } }, 4000);
+  return false;
+}
+function uiBack(btn) { if (!UI.pages.length || !confirmDiscard(btn)) return; dropPage(false); histBack(1); }
+function uiCloseAll(btn) { if (!UI.pages.length || !confirmDiscard(btn)) return; closeAll(); }
+// Podgląd pliku (bilet, paragon) na cały ekran: też poziom w historii
+function openViewer(html) {
+  $('#layer').insertAdjacentHTML('beforeend', html);
+  const el = $('#layer').lastElementChild;
+  UI.pages.push({ kind: 'viewer', el }); histPush();
+  return el;
+}
+window.addEventListener('popstate', ev => {
+  if (UI.popping) { UI.popping--; if (!UI.popping) settle(); return; }
+  const target = ev.state?.wly || 0;
+  if (UI.pages.length <= target) return;
+  const p = topPage();
+  if (p.dirty && !p.el.querySelector('.sheet-x')?.dataset.armed) {
+    for (let k = target + 1; k <= UI.pages.length; k++) history.pushState({ wly: k }, '');
+    confirmDiscard(); return;
+  }
+  while (UI.pages.length > target) dropPage(false);
+});
+// Zmiana wpisanych danych w okienku = niezapisane zmiany
+document.addEventListener('input', ev => { if (ev.target.closest?.('.sheet-page form')) { const p = topPage(); if (p) p.dirty = true; } });
+document.addEventListener('change', ev => { if (ev.target.closest?.('.sheet-page form')) { const p = topPage(); if (p) p.dirty = true; } });
+// Przeciągnięcie paska okienka w dół zamyka okienko
+document.addEventListener('pointerdown', ev => {
+  const bar = ev.target.closest?.('.sheet-bar'); if (!bar || ev.target.closest('button')) return;
+  const box = bar.closest('.sheet'), y0 = ev.clientY; let dy = 0;
+  box.style.transition = 'none';
+  const move = e => { dy = Math.max(0, e.clientY - y0); box.style.transform = dy ? `translateY(${dy}px)` : ''; };
+  const up = () => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+    box.style.transition = 'transform .18s ease-out'; box.style.transform = '';
+    if (dy > 90) uiCloseAll();
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+});
+// Pełne odświeżenie ekranu bez skoku na górę strony
+function rerender() { const y = scrollY; return Promise.resolve(render()).then(() => scrollTo(0, y)); }
 const busy = (btn, on) => { if (btn) { btn.disabled = on; if (on) { btn.dataset.label = btn.textContent; btn.textContent = 'Chwileczkę…'; } else if (btn.dataset.label) btn.textContent = btn.dataset.label; } };
 
 // ===================== Dane =====================
@@ -142,7 +277,7 @@ function onRemote() {
   remoteTimer = setTimeout(async () => {
     const r = route(); if (r.name !== 'trip') return;
     try { await loadTrip(r.id); } catch { return; }
-    if ($('#layer').innerHTML || document.activeElement?.matches('input,select,textarea')) S.dirty = true; else render();
+    if ($('#layer').innerHTML || document.activeElement?.matches('input,select,textarea')) S.dirty = true; else rerender();
   }, 300);
 }
 
@@ -308,10 +443,13 @@ async function viewTrip(r) {
   }
   paintTrip(r);
 }
+const SUBPAGES = ['bilety', 'plan', 'podsumowanie', 'kraj'];
 function paintTrip(r) {
   if (S.map && r.tab !== 'miejsca') { S.map.destroy(); S.map = null; stopGeo(); }
-  setTabs(r.id, r.tab);
-  setTop(backTop('#', 'Wyjazdy', `<button class="avatar" data-act="go" data-to="#konto" aria-label="Twoje konto">${esc(initials(S.profile.display_name))}</button>`));
+  // Bilety, plan, podsumowanie i ściągawka to podstrony Pulpitu: „‹” wraca na Pulpit, a nie do listy wyjazdów
+  const sub = SUBPAGES.includes(r.tab);
+  setTabs(r.id, sub ? 'pulpit' : r.tab);
+  setTop(sub ? backTop('#w/' + r.id, 'Pulpit', avatarBtn()) : backTop('#', 'Wyjazdy', avatarBtn()));
   if (r.tab === 'pulpit') return paintDashboard();
   if (r.tab === 'ekipa') return paintCrew();
   if (r.tab === 'koszty') return paintCosts();
@@ -481,7 +619,7 @@ function paintLists() {
 async function viewInvite() {
   setTabs(null); setTop(backTop('#', 'Wyjazdy'));
   const tok = LS.get('invite');
-  if (!tok) return go('#');
+  if (!tok) return go('#', { replace: true });
   $('#view').innerHTML = '<div class="empty">Sprawdzam zaproszenie…</div>';
   const { data, error } = await sb.rpc('invite_info', { p_token: tok });
   if (error) throw error;
@@ -491,7 +629,7 @@ async function viewInvite() {
     $('#view').innerHTML = '<div class="empty card"><b>Zaproszenie nie działa</b>Link wygasł albo ktoś wygenerował nowy. Poproś o świeży link.</div>';
     return;
   }
-  if (t.already_member) { LS.del('invite'); return go('#w/' + t.trip_id); }
+  if (t.already_member) { LS.del('invite'); return go('#w/' + t.trip_id, { replace: true }); }
   $('#view').innerHTML = `
     <div class="vh"><h1>Zaproszenie</h1></div>
     <section class="hero"><h1>${esc(t.name)}</h1>${t.destination ? `<div class="where">${esc(t.destination)}</div>` : ''}
@@ -502,7 +640,9 @@ async function viewInvite() {
 }
 
 function viewAccount() {
-  setTabs(null); setTop(backTop('#', 'Wyjazdy'));
+  // Konto wraca tam, skąd przyszło (np. do wyjazdu), a nie zawsze do listy wyjazdów
+  const prev = NAV.stack.length > 1 ? NAV.stack.at(-2) : '#';
+  setTabs(null); setTop(backTop(prev, prev === '#' ? 'Wyjazdy' : 'Wstecz'));
   const th = window.THEME.get();
   const opt = (v, l) => `<button data-act="theme" data-v="${v}" aria-pressed="${th === v}">${l}</button>`;
   $('#view').innerHTML = `
@@ -536,7 +676,7 @@ async function openInvite(fresh = false) {
   let url;
   try { url = await inviteLink(S.trip.id, fresh); } catch (e) { return toast(authError(e)); }
   sheet(`<h2>Zaproś do „${esc(S.trip.name)}”</h2>
-    <form class="form" data-form="email-invite">
+    <form class="form" data-form="email-invite" data-nofoot>
       <label class="f">Po adresie e-mail<input class="i" name="email" type="email" inputmode="email" autocomplete="off" required placeholder="np. ania@gmail.com"></label>
       <div class="err" data-err role="alert"></div>
       <button class="btn" type="submit">Zaproś</button>
@@ -803,7 +943,7 @@ function openPlace(id) {
       <button class="btn ghost" data-act="place-visited" data-id="${p.id}" data-close="1">${p.visited ? 'Cofnij „zaliczone”' : '✓ Zaliczone'}</button>
       <div class="row2"><button class="btn ghost" data-act="place-edit" data-id="${p.id}">Edytuj</button>
         <button class="btn danger" data-act="place-delete" data-id="${p.id}">Usuń</button></div>
-    </div>`);
+    </div>`, { refresh: () => openPlace(id), key: 'place:' + id });
 }
 function openPlaceForm(id, preset = {}) {
   const p = id ? S.places.find(x => x.id === id) : null;
@@ -949,7 +1089,7 @@ async function placeSearch(f) {
 }
 
 // ----- zgłoszenia uwag i błędów -----
-const APP_VER = '2026-12-10';
+const APP_VER = '2026-12-17';
 const FB_KINDS = { blad: 'Błąd', pomysl: 'Pomysł', inne: 'Inne' };
 const FB_STATUS = { nowe: ['Wysłane', ''], przyjete: ['Przyjęte', 'acc'], zrobione: ['Zrobione', 'ok'], odrzucone: ['Nie tym razem', ''] };
 const recentErrors = [];
@@ -978,10 +1118,11 @@ function fbItem(f, admin) {
 }
 async function openFeedback(kind = 'blad') {
   sheet('<h2>Zgłoś błąd lub pomysł</h2><p class="sub">Wczytuję…</p>');
+  const pg = sheetNow();
   const mine = await loadFeedback();
   const last = mine.filter(f => f.reply).map(f => String(f.updated_at)).sort().pop();
   if (last) LS.set('fbSeen_' + me(), last);
-  if (!$('#layer').innerHTML) return;
+  if (sheetNow() !== pg) return;
   sheet(`<h2>Zgłoś błąd lub pomysł</h2>
     <p class="sub" style="margin-top:-6px">Coś nie działa, czegoś brakuje albo masz pomysł? Każde zgłoszenie jest czytane, a odpowiedź zobaczysz tutaj.</p>
     <form class="form" data-form="feedback">
@@ -996,8 +1137,9 @@ async function openFeedback(kind = 'blad') {
 }
 async function openFeedbackAdmin(filter = 'nowe') {
   sheet('<h2>Zgłoszenia użytkowników</h2><p class="sub">Wczytuję…</p>');
+  const pg = sheetNow();
   const { data, error } = await sb.rpc('feedback_all');
-  if (!$('#layer').innerHTML) return;
+  if (sheetNow() !== pg) return;
   if (error) { sheet(`<h2>Zgłoszenia użytkowników</h2><p class="err">${esc(authError(error))}</p>`); return; }
   S.fbAll = data || [];
   paintFeedbackAdmin(filter);
@@ -1078,7 +1220,7 @@ function openTicket(id) {
       ${t.place_id && placeName(t.place_id) ? `<button class="btn ghost" data-act="ticket-place" data-id="${t.place_id}">📍 ${esc(placeName(t.place_id))}</button>` : ''}
       <div class="row2"><button class="btn ghost" data-act="ticket-edit" data-id="${t.id}">Edytuj</button>
         <button class="btn danger" data-act="ticket-delete" data-id="${t.id}">Usuń</button></div>
-    </div>`);
+    </div>`, { refresh: () => openTicket(id), key: 'ticket:' + id });
 }
 function openTicketForm(id, preset = {}) {
   const t = id ? S.tickets.find(x => x.id === id) : null;
@@ -1115,20 +1257,20 @@ document.addEventListener('change', ev => {
 });
 async function showTicketFile(t) {
   const kind = fileKind(t.file_type, t.file_name);
-  $('#layer').insertAdjacentHTML('beforeend', `<div class="viewer" role="dialog" aria-modal="true"><div class="viewer-top">
+  const v = openViewer(`<div class="viewer" role="dialog" aria-modal="true"><div class="viewer-top">
     <button class="btn small ghost" data-act="viewer-close">Zamknij</button><b>${esc(t.title)}</b><span></span></div>
     <div class="viewer-body"><p class="sub">Otwieram…</p></div></div>`);
-  const body = $('.viewer .viewer-body'), top = $('.viewer .viewer-top span');
+  const body = v.querySelector('.viewer-body'), top = v.querySelector('.viewer-top span');
   let blob;
   try { blob = await ticketBlob(t); }
   catch (e) { body.innerHTML = `<p class="err">${navigator.onLine ? esc(authError(e)) : 'Ten plik nie jest jeszcze zapisany w telefonie, a nie ma internetu.'}</p>`; return; }
-  if (!$('.viewer')) return;
+  if (!v.isConnected) return;
   const file = new File([blob], t.file_name || 'bilet', { type: t.file_type || blob.type });
   const url = URL.createObjectURL(file);
-  $('.viewer').dataset.url = url;
+  v.dataset.url = url;
   const canShare = navigator.canShare?.({ files: [file] });
   top.innerHTML = canShare ? '<button class="btn small" data-act="viewer-share">Udostępnij</button>' : `<a class="btn small" href="${url}" download="${esc(t.file_name || 'bilet')}">Pobierz</a>`;
-  $('.viewer')._file = file;
+  v._file = file;
   if (kind === 'image') body.innerHTML = `<img src="${url}" alt="${esc(t.title)}" data-act="viewer-zoom">`;
   else if (kind === 'pdf') body.innerHTML = `<iframe src="${url}" title="${esc(t.title)}"></iframe>
     <a class="btn ghost small pdf-full" href="${url}" target="_blank" rel="noopener">Otwórz na pełnym ekranie</a>`;
@@ -1220,7 +1362,7 @@ const actions = {
   },
   'invite-paste': () => {
     sheet(`<h2>Mam zaproszenie</h2><form class="form" data-form="invite-paste">
-      <label class="f">Wklej link z zaproszeniem<textarea class="i" name="link" rows="3" required placeholder="https://sirmaasdamer.github.io/Wanderly/#z=…"></textarea></label>
+      <label class="f">Wklej link z zaproszeniem<textarea class="i" name="link" rows="3" required autofocus placeholder="https://sirmaasdamer.github.io/Wanderly/#z=…"></textarea></label>
       <div class="err" data-err role="alert"></div>
       <button class="btn" type="submit">Dalej</button></form>`);
   },
@@ -1228,7 +1370,7 @@ const actions = {
   'ticket-new': el => openTicketForm(null, { place: el.dataset.place || '' }),
   'ticket-edit': el => openTicketForm(el.dataset.id),
   'ticket-open': el => { const t = S.tickets.find(x => x.id === el.dataset.id); if (t) showTicketFile(t); },
-  'ticket-place': el => { S.dirty = false; closeSheet(); go('#w/' + S.trip.id + '/miejsca'); setTimeout(() => openPlace(el.dataset.id), 300); },
+  'ticket-place': el => { if (UI.pages.at(-2)?.key === 'place:' + el.dataset.id) return uiBack(); openPlace(el.dataset.id); },
   'ticket-delete': async el => {
     if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno usunąć?'; return; }
     const t = S.tickets.find(x => x.id === el.dataset.id); if (!t) return;
@@ -1242,13 +1384,13 @@ const actions = {
     for (const t of S.tickets.filter(x => x.file_path && !S.offline.has(x.id))) { try { await ticketBlob(t); n++; } catch { bad++; } }
     toast(bad ? `Zapisano ${n}, nie udało się ${bad}` : `Zapisano w telefonie: ${n}`); repaint();
   },
-  'viewer-close': () => { const v = $('.viewer'); if (v?.dataset.url) URL.revokeObjectURL(v.dataset.url); v?.remove(); },
+  'viewer-close': () => uiBack(),
   'viewer-share': async () => { const v = $('.viewer'); try { await navigator.share({ files: [v._file], title: v.querySelector('b')?.textContent || 'Bilet' }); } catch {} },
   'viewer-zoom': el => el.classList.toggle('zoom'),
   'copy-text': async el => { try { await navigator.clipboard.writeText(el.dataset.text); toast('Skopiowano'); } catch {} },
   'feedback': () => openFeedback(),
   'feedback-admin': () => openFeedbackAdmin(),
-  'fb-filter': el => paintFeedbackAdmin(el.dataset.k),
+  'fb-filter': el => { UI.nest = false; paintFeedbackAdmin(el.dataset.k); },
   'place-day': el => { S.placeDay = el.dataset.v; S.mapView = null; paintPlaces(); },
   'place-kind': el => {
     const k = el.dataset.k, all = Object.keys(KINDS);
@@ -1295,7 +1437,7 @@ const actions = {
     catch { toast(APP_URL, 6000); }
   },
   'tour': el => openTour(Number(el.dataset.n)),
-  'tour-end': () => { LS.set('tour_' + me(), 1); $('#layer').innerHTML = ''; if (S.dirty) { S.dirty = false; render(); } },
+  'tour-end': () => { LS.set('tour_' + me(), 1); $('#layer').innerHTML = ''; if (S.dirty) { S.dirty = false; rerender(); } },
   'install': async () => { if (!installEvent) return; installEvent.prompt(); try { await installEvent.userChoice; } catch {} installEvent = null; },
   'expense': el => openExpense(el.dataset.id || null),
   'expense-delete': async el => {
@@ -1339,8 +1481,12 @@ const actions = {
     S.settlements = S.settlements.filter(x => x.id !== el.dataset.id); cacheTrip(); paintCrew();
   },
   'go': el => go(el.dataset.to),
+  'tab': el => go(el.dataset.to, { replace: true }),
+  'up': el => goUp(el.dataset.to),
+  'sheet-back': el => uiBack(el),
+  'sheet-x': el => uiCloseAll(el),
   'reload': () => location.reload(),
-  'close-sheet': (el, ev) => { if (ev.target === el) closeSheet(); },
+  'close-sheet': (el, ev) => { if (ev.target === el) uiCloseAll(el); },
   'auth-mode': el => { S.authMode = el.dataset.mode; S.authMsg = null; viewAuth(); },
   'theme': el => { window.THEME.set(el.dataset.v); viewAccount(); },
   'pw-toggle': el => {
@@ -1352,10 +1498,14 @@ const actions = {
     el.innerHTML = show ? I.eyeOff : I.eye;
   },
   // Wylogowanie czyści z telefonu dane wyjazdów (kopie, zaproszenia, kolejkę zmian, bilety offline);
-  // zostają tylko ustawienia wyglądu i samouczka. Niewysłane zmiany: najpierw pytamy.
+  // zostają tylko ustawienia wyglądu i samouczka. Zawsze najpierw pytamy (przy niewysłanych zmianach wprost o nie).
   'logout': async el => {
     const n = queued().length;
-    if (n && !el.dataset.sure) { el.dataset.sure = '1'; el.textContent = `Masz ${n} niewysłanych zmian. Wylogować mimo to?`; return; }
+    if (!el.dataset.sure) {
+      el.dataset.sure = '1'; el.textContent = n ? `Masz ${n} niewysłanych zmian. Wylogować mimo to?` : 'Na pewno wylogować?';
+      if (!n) toast('Wylogowanie usuwa z tego telefonu zapisane bilety i kopie wyjazdów.', 4000);
+      return;
+    }
     busy(el, true);
     await sb.auth.signOut();
     const keep = k => k === 'wly_theme' || k === 'wly_noinstall' || k.startsWith('wly_tour_');
@@ -1364,7 +1514,7 @@ const actions = {
     banner();
   },
   'invite': () => openInvite(),
-  'new-link': () => openInvite(true),
+  'new-link': () => { UI.nest = false; return openInvite(true); },
   'share': async () => {
     const url = $('#layer .sheet').dataset.url;
     try { await navigator.share({ title: 'Wanderly', text: `Dołącz do wyjazdu „${S.trip.name}” w Wanderly:`, url }); } catch {}
@@ -1383,11 +1533,11 @@ const actions = {
     busy(el, true);
     const { error } = await sb.from('trips').delete().eq('id', S.trip.id);
     if (error) { busy(el, false); return toast(authError(error)); }
-    LS.del('trip_' + S.trip.id); S.trip = null; S.trips = null; closeSheet(); toast('Wyjazd usunięty'); go('#');
+    LS.del('trip_' + S.trip.id); S.trip = null; S.trips = null; toast('Wyjazd usunięty'); goUp('#');
   },
   'add-guest': () => {
     sheet(`<h2>Osoba bez konta</h2><form class="form" data-form="guest">
-      <label class="f">Imię<input class="i" name="name" maxlength="40" required></label>
+      <label class="f">Imię<input class="i" name="name" maxlength="40" required autofocus></label>
       <div class="err" data-err role="alert"></div>
       <button class="btn" type="submit">Dodaj</button></form>`);
   },
@@ -1401,15 +1551,15 @@ const actions = {
     if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno?'; return; }
     const { error } = await sb.from('trip_members').delete().eq('id', myMember().id);
     if (error) return toast(authError(error));
-    LS.del('trip_' + S.trip.id); S.trip = null; S.trips = null; toast('Wypisano z wyjazdu'); go('#');
+    LS.del('trip_' + S.trip.id); S.trip = null; S.trips = null; toast('Wypisano z wyjazdu'); goUp('#');
   },
   'join': async el => {
     busy(el, true);
     const { data, error } = await sb.rpc('join_trip', { p_token: LS.get('invite') });
     if (error) { busy(el, false); return toast(authError(error)); }
-    LS.del('invite'); S.trips = null; toast('Witaj w ekipie!'); go('#w/' + data); setTimeout(maybeTour, 900);
+    LS.del('invite'); S.trips = null; toast('Witaj w ekipie!'); go('#w/' + data, { replace: true }); setTimeout(maybeTour, 900);
   },
-  'decline': () => { LS.del('invite'); go('#'); },
+  'decline': () => { LS.del('invite'); goUp('#'); },
 };
 
 Object.assign(actions, planActions, extraActions, pushActions);
@@ -1427,7 +1577,7 @@ const forms = {
     const m = /#z=([A-Za-z0-9_-]{16,64})/.exec(String(new FormData(f).get('link') || ''));
     const tok = m && inviteFromHash('#z=' + m[1]);
     if (!tok) { f.querySelector('[data-err]').textContent = 'To nie wygląda na link z zaproszeniem do Wanderly.'; return busy(btn, false); }
-    LS.set('invite', tok); S.dirty = false; closeSheet(); go('#zaproszenie');
+    LS.set('invite', tok); S.dirty = false; go('#zaproszenie');
   },
   async ticket(f, btn) {
     const d = new FormData(f), err = f.querySelector('[data-err]'), fail = m => { err.textContent = m; busy(btn, false); };
@@ -1467,7 +1617,7 @@ const forms = {
     if (body.length < 3) { f.querySelector('[data-err]').textContent = 'Napisz kilka słów.'; return busy(btn, false); }
     const { error } = await sb.from('feedback').insert({ kind: d.get('kind'), body, diag: d.get('diag') === 'on' ? fbDiag() : null });
     if (error) { f.querySelector('[data-err]').textContent = authError(error); return busy(btn, false); }
-    toast('Dziękuję! Zgłoszenie wysłane.'); openFeedback(d.get('kind'));
+    toast('Dziękuję! Zgłoszenie wysłane.'); sheetNow().dirty = false; openFeedback(d.get('kind'));
   },
   async 'fb-answer'(f, btn) {
     const d = new FormData(f);
@@ -1591,14 +1741,14 @@ const forms = {
     if (bad) { f.querySelector('[data-err]').textContent = bad; return busy(btn, false); }
     const { error } = await sb.auth.updateUser({ password });
     if (error) { busy(btn, false); f.querySelector('[data-err]').textContent = authError(error); return; }
-    toast('Hasło zmienione'); go('#');
+    toast('Hasło zmienione'); go('#', { replace: true });
   },
   async 'new-trip'(f, btn) {
     const v = readTripForm(f);
     if (v.err) { f.querySelector('[data-err]').textContent = v.err; return busy(btn, false); }
     const { data, error } = await sb.rpc('create_trip', { p_name: v.name, p_destination: v.destination, p_start: v.start, p_end: v.end, p_budget: v.budget });
     if (error) { f.querySelector('[data-err]').textContent = authError(error); return busy(btn, false); }
-    S.trips = null; go('#w/' + data);
+    S.trips = null; go('#w/' + data, { replace: true });
   },
   async 'edit-trip'(f, btn) {
     const v = readTripForm(f);
@@ -1628,20 +1778,36 @@ Object.assign(forms, planForms, extraForms);
 document.addEventListener('click', ev => {
   const el = ev.target.closest('[data-act]');
   if (!el || !actions[el.dataset.act]) return;
-  Promise.resolve(actions[el.dataset.act](el, ev)).catch(e => { console.error(e); toast(authError(e)); });
+  UI.nest = !!el.closest('.sheet-page');
+  const wasSure = el.dataset.sure, label = el.innerHTML;
+  let res;
+  try { res = actions[el.dataset.act](el, ev); } catch (e) { res = Promise.reject(e); } finally { UI.nest = false; }
+  if (!wasSure && el.dataset.sure) setTimeout(() => { if (el.isConnected && el.dataset.sure && !el.disabled) { delete el.dataset.sure; el.innerHTML = label; } }, 4000);
+  Promise.resolve(res).catch(e => { console.error(e); toast(authError(e)); });
 });
 document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && UI.pages.length) { ev.preventDefault(); return uiBack(topPage().el.querySelector('.sheet-x[data-armed]') || undefined); }
   if (ev.key === 'Enter' && ev.target.name === 'q' && ev.target.closest('form[data-form=place]')) { ev.preventDefault(); placeSearch(ev.target.closest('form')); }
 });
 document.addEventListener('submit', ev => {
   const f = ev.target.closest('[data-form]');
   if (!f || !forms[f.dataset.form]) return;
   ev.preventDefault();
-  const btn = f.querySelector('button[type="submit"]');
+  const btn = (ev.submitter?.type === 'submit' ? ev.submitter : null) || f.querySelector('button[type="submit"]') || (f.id && document.querySelector(`button[type="submit"][form="${f.id}"]`));
   busy(btn, true);
   Promise.resolve(forms[f.dataset.form](f, btn)).catch(e => { console.error(e); busy(btn, false); toast(authError(e)); });
 });
-window.addEventListener('hashchange', () => { $('#layer').innerHTML = ''; render(); });
+window.addEventListener('hashchange', ev => {
+  const prev = normHash(new URL(ev.oldURL).hash), cur = normHash(location.hash);
+  NAV.scroll.set(prev, scrollY);
+  let back = false;
+  if (NAV.replace) { NAV.stack[NAV.stack.length - 1] = cur; NAV.replace = false; }
+  else if (NAV.stack.length > 1 && NAV.stack.at(-2) === cur) { NAV.stack.pop(); back = true; }
+  else NAV.stack.push(cur);
+  if (NAV.stack.length > 60) NAV.stack.splice(0, NAV.stack.length - 60);
+  if (UI.pages.length || $('#layer').innerHTML) { UI.pages = []; $('#layer').innerHTML = ''; }
+  Promise.resolve(render()).then(() => { if (back && NAV.scroll.has(cur)) scrollTo(0, NAV.scroll.get(cur)); });
+});
 const online = async () => {
   banner();
   if (navigator.onLine && queued().length && S.session) { await flush(); const r = route(); if (r.name === 'trip' && S.trip) { try { await loadTrip(S.trip.id); } catch {} if (!$('#layer').innerHTML) paintTrip(r); } }
@@ -1666,5 +1832,5 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
 sb.auth.getSession().then(({ data }) => { if (!data.session) render(); });
 
 // Wspólne rzeczy dla modułów (plan, pogoda, tryb offline, dodatki)
-export { S, sb, $, LS, esc, toast, sheet, closeSheet, go, busy, repaint, loadTrip, money, shortDate, dayLabel, dayNo, tripDates, kindIcon, tkIcon,
+export { S, sb, $, LS, esc, toast, sheet, closeSheet, closeAll, sheetNow, openViewer, go, busy, repaint, loadTrip, money, shortDate, dayLabel, dayNo, tripDates, kindIcon, tkIcon,
   openPlace, openPlaceForm, openTicket, openItem, authError, mutate, destCenter, memberName, catOf, catIcon, myMember, isOrganizer, cacheTrip, APP_URL };

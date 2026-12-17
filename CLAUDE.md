@@ -10,6 +10,11 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 - Bez skryptów inline i atrybutów `onclick`: zdarzenia przez `data-act` / `data-form` w `web/app.js`.
 - Każdy tekst od użytkownika wstawiany do HTML przechodzi przez `esc()` z `web/logic.js`.
 - Logika bez DOM i bez bazy trafia do `web/logic.js` i dostaje testy w `scripts/test.mjs`.
+- Nawigacja: zakładki wyjazdu `go(hash, { replace: true })`, podstrony (bilety, plan, podsumowanie, kraj) wracają na Pulpit,
+  „‹” w nagłówku to `goUp()` (cofa w historii, jeśli cel był poprzednim ekranem). Okienka: `sheet(html, { refresh, key })`;
+  okienko otwarte kliknięciem w innym okienku staje się kolejnym poziomem (pasek z „‹ poprzednie” i ✕, wpis w historii).
+  Po zapisie `closeSheet()` wraca poziom niżej (odświeża go przez `refresh`), `closeAll()` zamyka wszystko; podgląd pliku
+  przez `openViewer()`. Główny przycisk formularza w okienku trafia do stopki (wyłączenie: `data-nofoot`).
 
 ## Baza (Supabase, projekt `wanderly`, ref `kgooatbwgpnfabrmuwzl`, eu-central-1)
 - Dostęp do wyjazdu ma tylko zalogowany uczestnik (`trip_members`), pilnują tego polityki RLS

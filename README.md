@@ -16,6 +16,9 @@ i do załatwienia, rozliczenie „kto komu ile”. Każdy ma konto, zakłada wyj
 - [x] Miejsca do zobaczenia na mapie (OpenStreetMap), wyszukiwanie, przypisanie do dnia, nawigacja
 - [x] Samouczek, polecanie aplikacji, zgłoszenia błędów i pomysłów z odpowiedziami
 - [x] Dania do spróbowania z podpiętymi restauracjami
+- [x] Pulpit zależny od etapu wyjazdu, rozliczenie w Kosztach, mapa na cały ekran
+- [x] Start od razu z kopii w telefonie, także bez internetu
+- [x] Komunikat „Co nowego” po istotnych aktualizacjach
 - [x] Bilety i dokumenty (PDF, zdjęcia, Wallet, kody, linki), przy miejscach, dostępne offline, prywatne
 - [x] Plan dnia i widok „Dziś”, pogoda (Open-Meteo), pełny tryb offline z kolejką zmian
 - [x] Zdjęcia paragonów, szablony list, podsumowanie z eksportem do Excela, ściągawki krajów

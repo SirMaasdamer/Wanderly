@@ -10,12 +10,25 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 - Bez skryptów inline i atrybutów `onclick`: zdarzenia przez `data-act` / `data-form` w `web/app.js`.
 - Każdy tekst od użytkownika wstawiany do HTML przechodzi przez `esc()` z `web/logic.js`.
 - Logika bez DOM i bez bazy trafia do `web/logic.js` i dostaje testy w `scripts/test.mjs`.
-- Nawigacja: zakładki wyjazdu `go(hash, { replace: true })`, podstrony (bilety, plan, podsumowanie, kraj) wracają na Pulpit,
-  „‹” w nagłówku to `goUp()` (cofa w historii, jeśli cel był poprzednim ekranem). Okienka: `sheet(html, { refresh, key })`;
+- Dolny pasek: Pulpit, Plan, Miejsca (+ dania), Koszty (+ rozliczenie), Listy. Podstrony (`SUBPAGES`: bilety, ekipa, podsumowanie, kraj)
+  wracają do zakładki, z której je otwarto. Nawigacja: zakładki `go(hash, { replace: true })`, „‹” w nagłówku to `goUp()` (cofa w historii do celu). Okienka: `sheet(html, { refresh, key })`;
   okienko otwarte kliknięciem w innym okienku staje się kolejnym poziomem (pasek z „‹ poprzednie” i ✕, wpis w historii).
   `openOnce(key, open)` cofa się, jeśli okienko o tym kluczu jest poziom niżej.
   Po zapisie `closeSheet()` wraca poziom niżej (odświeża go przez `refresh`), `closeAll()` zamyka wszystko; podgląd pliku
   przez `openViewer()`. Główny przycisk formularza w okienku trafia do stopki (wyłączenie: `data-nofoot`).
+
+- Pulpit (`web/dashboard.js`) ma trzy układy według `tripPhase()`: przed wyjazdem, w trakcie, po powrocie. „Zostaje w budżecie” = budżet
+  minus wydane i planowane (`summarize().left`), wszędzie tak samo.
+- Mapa w Miejscach to podgląd (`preview`: palec przewija stronę), stuknięcie otwiera `openFullMap()` (`S.full`); po zmianach działaj na `activeMap()`.
+- Szybki start: ekran rysuje się z kopii w telefonie (`storedSession()`, `adoptCached()`), a `refresh()` dociąga dane w tle i przerysowuje tylko
+  przy zmianie i nie w trakcie pisania (`softRepaint()`). Brak sesji zgłoszony przez bibliotekę przy braku sieci nie oznacza wylogowania.
+  Zapytania mają limit czasu (`withTimeout`); zapis, który nie zdążył, trafia do kolejki offline.
+
+## Co nowego (komunikat dla użytkowników)
+- `CHANGES` w `web/news.js`: okienko raz po aktualizacji z wpisami nowszymi niż ostatnio widziane, cała lista w Koncie → Ostatnie nowości.
+- Wpis dostają TYLKO istotne zmiany: nowa funkcja albo coś, co zmieniło miejsce lub działanie. Poprawki błędów, wyglądu i drobiazgi: bez wpisu.
+  Najwyżej kilka wpisów na publikację, krótki tytuł i jedno-dwa zdania. `d` = data i godzina publikacji (czas polski), nowsza niż poprzednie.
+- Nowy użytkownik widzi samouczek, a nie nowości. Wpisy starsze niż ok. 3 miesiące usuwaj.
 
 ## Baza (Supabase, projekt `wanderly`, ref `kgooatbwgpnfabrmuwzl`, eu-central-1)
 - Dostęp do wyjazdu ma tylko zalogowany uczestnik (`trip_members`), pilnują tego polityki RLS
@@ -66,12 +79,13 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 - Nowe hasło: co najmniej 10 znaków, litery i cyfry: `passwordProblem()` w logic.js, to samo ustawione w Supabase Auth
   (Authentication → Sign In / Providers → Email). Pola haseł przez `pwField()` w app.js (przycisk pokaż/ukryj, `pw-toggle`).
 - Wylogowanie czyści z telefonu wszystkie klucze `wly_` (kopie wyjazdów, zaproszenia, kolejkę zmian) i bilety offline;
-  zostają tylko `wly_theme`, `wly_noinstall` i `wly_tour_…`. Przy niewysłanych zmianach najpierw pyta.
+  zostają tylko `wly_theme`, `wly_noinstall`, `wly_news_seen` i `wly_tour_…`. Przy niewysłanych zmianach najpierw pyta.
 
 ## Publikacja
 - Testy przed commitem: `npm test`. W testach przeglądarkowych (Playwright sync) czekaj przez `page.wait_for_timeout`,
   nie `time.sleep` — inaczej podstawione odpowiedzi bazy nie dochodzą.
-- Po zmianie plików w `web/` podbij nazwę pamięci podręcznej w `web/sw.js` (`wanderly-vN`).
+- Po KAŻDEJ zmianie plików w `web/` podbij `wanderly-vN` w `web/sw.js`: aplikacja działa z pamięci telefonu, więc bez tego nikt nie dostanie
+  zmian. Nowe pliki dopisz do `SHELL` (pilnuje tego test). Nowa wersja pobiera się w tle i strona przeładowuje się sama po starcie.
 - Push na `main` publikuje folder `web/` na GitHub Pages (workflow **Publikacja aplikacji**).
 
 ## Prywatność

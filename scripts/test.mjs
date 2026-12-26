@@ -1,5 +1,6 @@
 // Testy logiki (web/logic.js): node scripts/test.mjs
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import * as L from '../web/logic.js';
 
 let n = 0;
@@ -221,6 +222,35 @@ t('sortDishes: niespróbowane i spróbowane, alfabetycznie po polsku', () => {
   assert.deepEqual(r.tried.map(d => d.name), ['Musaka']);
   assert.equal(list[0].name, 'Żurek');
   assert.deepEqual(L.sortDishes(null), { todo: [], tried: [] });
+});
+
+t('buildDay: bilet podpięty do miejsca z tego dnia jest częścią wpisu miejsca', () => {
+  const places = [{ id: 'p1', day: '2027-05-10', start_time: null, created_at: '1' }, { id: 'p2', day: '2027-05-11', created_at: '2' }];
+  const tickets = [{ id: 't1', valid_on: '2027-05-10', place_id: 'p1', at_time: '10:30:00' }, { id: 't2', valid_on: '2027-05-10', place_id: 'p1', at_time: '09:00:00' },
+    { id: 't3', valid_on: '2027-05-10', place_id: 'p2', at_time: '12:00:00' }, { id: 't4', valid_on: '2027-05-10', place_id: null, at_time: null }];
+  const d = L.buildDay('2027-05-10', { places, tickets });
+  assert.deepEqual(d.map(e => [e.type, e.ref.id, e.time]), [['place', 'p1', '09:00'], ['ticket', 't3', '12:00'], ['ticket', 't4', null]]);
+  assert.deepEqual(d[0].tickets.map(x => x.id), ['t2', 't1']);
+});
+t('groupByDay: od najnowszego dnia, bez daty na końcu', () => {
+  const g = L.groupByDay([{ spent_on: null, amount_pln: 5 }, { spent_on: '2027-05-10', amount_pln: 0.1 }, { spent_on: '2027-05-11', amount_pln: 3 }, { spent_on: '2027-05-10', amount_pln: 0.2 }]);
+  assert.deepEqual(g.map(x => [x.day, x.items.length, x.total]), [['2027-05-11', 1, 3], ['2027-05-10', 2, 0.3], [null, 1, 5]]);
+  assert.deepEqual(L.groupByDay(null), []);
+});
+t('starterSteps', () => {
+  assert.deepEqual(L.starterSteps({ trip: { start_date: '2027-05-10', budget: 0 }, members: [{}], items: [{}] }).filter(s => s.done).map(s => s.key), ['dates', 'budget', 'list']);
+});
+t('unseenNews', () => {
+  const n = [{ d: '2026-12-01T10:00' }, { d: '2026-12-26T22:00' }];
+  assert.deepEqual(L.unseenNews(n, '').map(x => x.d), ['2026-12-26T22:00', '2026-12-01T10:00']);
+  assert.deepEqual(L.unseenNews(n, '2026-12-01T10:00').length, 1);
+  assert.deepEqual(L.unseenNews(n, '2026-12-26T22:00'), []);
+});
+
+t('sw.js: wszystkie moduły aplikacji są w SHELL', () => {
+  const web = new URL('../web/', import.meta.url), sw = readFileSync(new URL('sw.js', web), 'utf8');
+  const missing = readdirSync(web).filter(f => f.endsWith('.js') && f !== 'sw.js' && !sw.includes(`'${f}'`));
+  assert.deepEqual(missing, []);
 });
 
 console.log(`logic: ${n} testów OK`);

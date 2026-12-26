@@ -1,25 +1,28 @@
 // Service worker: aplikacja otwiera się także bez internetu.
 // Link z zaproszeniem trzyma token po „#”, więc nie trafia on do serwera strony.
 // Kasujemy tylko stare wersje aplikacji („wanderly-…”); bilety zapisane offline („wly-tickets”) zostają.
-const CACHE = 'wanderly-v16';
-const SHELL = ['./', 'app.js', 'logic.js', 'map.js', 'offline.js', 'plan.js', 'weather.js', 'extras.js', 'countries.js', 'push.js', 'dishes.js', 'theme.js', 'config.js', 'manifest.webmanifest',
-  'vendor/supabase/supabase.mjs', 'vendor/fonts/PlusJakartaSans.woff2', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
+const CACHE = 'wanderly-v17';
+const SHELL = ['./', 'app.js', 'logic.js', 'map.js', 'offline.js', 'plan.js', 'weather.js', 'extras.js', 'countries.js', 'push.js', 'dishes.js', 'dashboard.js', 'news.js', 'theme.js', 'config.js', 'manifest.webmanifest',
+  'vendor/supabase/supabase.mjs', 'vendor/fonts/PlusJakartaSans.woff2', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 const SCOPE = new URL('./', self.location).pathname;
 
-self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
+// Cała wersja pobiera się naraz (z pominięciem pamięci przeglądarki i serwera: ?v=…), więc pliki zawsze do siebie pasują
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(CACHE).then(c => Promise.all(SHELL.map(async u => {
+    const r = await fetch(u + (u.includes('?') ? '&' : '?') + 'v=' + CACHE, { cache: 'reload' });
+    if (!r.ok) throw new Error(u + ' ' + r.status);
+    await c.put(u, r);
+  }))).then(() => self.skipWaiting()));
+});
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('wanderly-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 
-const save = (key, r) => { if (r.ok && (r.type === 'basic' || r.type === 'default')) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(key, copy)); } return r; };
+// Aplikacja rusza z telefonu, bez czekania na sieć. Nową wersję przeglądarka pobiera w tle (zmiana sw.js), a app.js przeładowuje stronę.
+const cached = async key => (await caches.open(CACHE)).match(key, { ignoreSearch: true });
 self.addEventListener('fetch', e => {
   const req = e.request, u = new URL(req.url);
   if (req.method !== 'GET' || u.origin !== location.origin) return; // Supabase zawsze z sieci
-  if (req.mode === 'navigate' && (u.pathname === SCOPE || u.pathname === SCOPE + 'index.html')) {
-    e.respondWith(fetch(SCOPE, { cache: 'no-cache' }).then(r => save(SCOPE, r))
-      .catch(() => caches.match(SCOPE).then(r => r || Response.error())));
-    return;
-  }
-  e.respondWith(fetch(req, { cache: 'no-cache' }).then(r => save(req, r))
-    .catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || Response.error())));
+  const home = req.mode === 'navigate' && (u.pathname === SCOPE || u.pathname === SCOPE + 'index.html');
+  e.respondWith(cached(home ? SCOPE : req).then(r => r || fetch(req)));
 });
 
 // Powiadomienia push (treść zaszyfrowana przez funkcję daily-push, przeglądarka ją odszyfrowuje)

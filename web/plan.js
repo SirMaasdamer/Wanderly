@@ -1,6 +1,6 @@
 // Plan dnia: oś czasu z miejsc, biletów, własnych punktów i spraw do załatwienia.
 import { S, sb, $, LS, esc, toast, sheet, closeSheet, go, busy, repaint, loadTrip, money, shortDate, dayLabel, dayNo, tripDates,
-  kindIcon, tkIcon, openPlace, openPlaceForm, openTicket, openItem, authError, mutate } from './app.js';
+  kindIcon, tkIcon, openPlace, openPlaceForm, openTicket, openItem, authError, mutate, isOrganizer } from './app.js';
 import { buildDay, defaultDay, isoDate, fmtMoney, spendByDay } from './logic.js';
 import { weatherPill, loadWeather } from './weather.js';
 
@@ -21,8 +21,13 @@ function entryHtml(e, compact = false) {
     <span class="tl-mid"><b>${esc(r.title)}</b>${r.note && !compact ? `<span>${esc(r.note)}</span>` : ''}</span></button>`;
   if (e.type === 'ticket') return `<button class="tl ${compact ? 'c' : ''}" data-act="ticket" data-id="${r.id}">${time}<span class="tl-ico tk">${tkIcon(r.kind)}</span>
     <span class="tl-mid"><b>${esc(r.title)}</b><span>Bilet${r.code ? ' · nr ' + esc(r.code) : ''}</span></span></button>`;
-  if (e.type === 'place') return `<button class="tl ${compact ? 'c' : ''} ${r.visited ? 'done' : ''}" data-act="place" data-id="${r.id}">${time}<span class="tl-ico kind-dot" data-kind="${r.kind}">${kindIcon(r.kind)}</span>
-    <span class="tl-mid"><b>${esc(r.name)}</b>${!compact ? `<span>${r.visited ? 'zaliczone ✓' : r.note ? esc(r.note) : 'miejsce z mapy'}</span>` : ''}</span></button>`;
+  if (e.type === 'place') {
+    const tk = e.tickets || [], t = tk[0], other = t?.at_time && t.at_time.slice(0, 5) !== e.time ? ` na ${t.at_time.slice(0, 5)}` : '';
+    const sub = tk.length > 1 ? `🎟️ ${tk.length} bilety` : t ? `🎟️ Bilet${other}${t.code ? ' · nr ' + esc(t.code) : ''}` : compact ? '' : r.visited ? 'zaliczone ✓' : r.note ? esc(r.note) : 'miejsce z mapy';
+    const row = `<button class="tl ${compact ? 'c' : ''} ${r.visited ? 'done' : ''}" data-act="place" data-id="${r.id}">${time}<span class="tl-ico kind-dot" data-kind="${r.kind}">${kindIcon(r.kind)}</span>
+      <span class="tl-mid"><b>${esc(r.name)}</b>${sub ? `<span>${sub}</span>` : ''}</span></button>`;
+    return t ? `<div class="tl-pair">${row}<button class="btn small ghost" data-act="ticket" data-id="${t.id}" aria-label="Bilet: ${esc(t.title)}">Bilet</button></div>` : row;
+  }
   return `<button class="tl ${compact ? 'c' : ''}" data-act="item-edit" data-id="${r.id}">${time}<span class="tl-ico">☐</span>
     <span class="tl-mid"><b>${esc(r.title)}</b><span>do załatwienia</span></span></button>`;
 }
@@ -40,10 +45,11 @@ export function planCard() {
 }
 
 export function paintPlan() {
-  const days = planDays();
+  const days = planDays(), nt = S.tickets.length;
+  const head = `<div class="vh vh-row"><div><h1>Plan</h1><div class="sub">${esc(S.trip.name)}</div></div><button class="btn small ghost" data-act="go" data-to="#w/${S.trip.id}/bilety">🎫 Bilety${nt ? ` (${nt})` : ''}</button></div>`;
   if (!days.length) {
-    $('#view').innerHTML = `<div class="vh"><h1>Plan wyjazdu</h1></div>
-      <div class="empty card"><b>Ustaw daty wyjazdu</b>Plan układa się dzień po dniu, więc potrzebuje dat. Organizator ustawi je w „Edytuj” na pulpicie.</div>`;
+    $('#view').innerHTML = `${head}
+      <div class="empty card"><b>Ustaw daty wyjazdu</b>Plan układa się dzień po dniu, więc potrzebuje dat.${isOrganizer() ? '<p style="margin:14px 0 0"><button class="btn small" data-act="edit-trip">Ustaw daty</button></p>' : ' Ustawi je organizator.'}</div>`;
     return;
   }
   if (!S.planDay || !days.includes(S.planDay)) S.planDay = defaultDay(days);
@@ -52,7 +58,7 @@ export function paintPlan() {
   const spent = spendByDay(S.expenses).find(x => x.day === day)?.total;
   const counts = Object.fromEntries(days.map(d => [d, dayEntries(d).length]));
   $('#view').innerHTML = `
-    <div class="vh"><h1>Plan wyjazdu</h1><div class="sub">${esc(S.trip.name)}</div></div>
+    ${head}
     <div class="day-strip">${days.map(d => `<button data-act="plan-day" data-v="${d}" aria-pressed="${d === day}" class="${d === isoDate(new Date()) ? 'today' : ''}">
       <small>${dayNo(d) ? 'Dzień ' + dayNo(d) : ''}</small><b>${esc(shortDate(d))}</b>${counts[d] ? `<i>${counts[d]}</i>` : ''}</button>`).join('')}</div>
     <div class="card"><div class="card-h"><span>${esc(dayLabel(day))}</span>${weatherPill(day)}</div>
@@ -62,6 +68,9 @@ export function paintPlan() {
     </div>
     <div class="row2"><button class="btn ghost" data-act="plan-new">+ Punkt planu</button><button class="btn ghost" data-act="plan-place">+ Miejsce</button></div>
     <p class="sub">Godziny miejsc i biletów ustawisz w ich edycji. Punkt planu to wszystko inne: pobudka, odbiór auta, kolacja.</p>`;
+  // wybrany dzień (na starcie dzisiejszy) na środku paska
+  const strip = $('.day-strip'), on = strip?.querySelector('[aria-pressed=true]');
+  if (on) strip.scrollLeft = on.offsetLeft - strip.offsetLeft - (strip.clientWidth - on.offsetWidth) / 2;
 }
 
 function openPlanForm(id) {

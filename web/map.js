@@ -1,5 +1,6 @@
 // Prosta mapa bez zewnętrznych bibliotek: kafelki CARTO albo OpenStreetMap, przesuwanie palcem, zoom dwoma palcami,
 // podwójne stuknięcie, kółko myszy i przyciski +/−. Pinezki to przyciski z data-id.
+// preview: podgląd w treści strony; palec przewija stronę, a nie mapę, stuknięcie w mapę wywołuje onTap (np. pełny ekran).
 import { project, unproject, fitView, esc } from './logic.js';
 
 const TILE = 256, MINZ = 2, MAXZ = 18;
@@ -10,10 +11,10 @@ const tileUrl = CARTO_KEY
   ? (z, x, y) => `https://basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}@2x.png?key=${encodeURIComponent(CARTO_KEY)}`
   : (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
 
-export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker, onLocate } = {}) {
-  el.classList.add('map'); if (!CARTO_KEY) el.classList.add('osm');
+export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker, onLocate, onExpand, preview = false } = {}) {
+  el.classList.add('map'); el.classList.toggle('preview', preview); if (!CARTO_KEY) el.classList.add('osm');
   el.innerHTML = `<div class="map-pane"><div class="map-tiles"></div><svg class="map-path" aria-hidden="true"><polyline/></svg><div class="map-me" hidden><i></i><b></b></div><div class="map-pins"></div></div>
-    <div class="map-zoom"><button type="button" data-z="1" aria-label="Przybliż">+</button><button type="button" data-z="-1" aria-label="Oddal">−</button>${onLocate ? '<button type="button" class="loc" data-loc aria-label="Moja lokalizacja"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>' : ''}</div>
+    <div class="map-zoom">${onExpand ? '<button type="button" data-expand aria-label="Mapa na cały ekran"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg></button>' : ''}${preview ? '' : '<button type="button" data-z="1" aria-label="Przybliż">+</button><button type="button" data-z="-1" aria-label="Oddal">−</button>'}${onLocate ? '<button type="button" class="loc" data-loc aria-label="Moja lokalizacja"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>' : ''}</div>
     <div class="map-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> ${CARTO_KEY ? '© <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>' : ''}</div>`;
   const pane = el.querySelector('.map-pane'), tilesEl = el.querySelector('.map-tiles'), pinsEl = el.querySelector('.map-pins');
   const pathEl = el.querySelector('.map-path polyline'), meEl = el.querySelector('.map-me');
@@ -86,8 +87,13 @@ export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker, 
   const pts = new Map();
   let start = null, pinch = null, lastTap = 0;
   const rel = e => { const r = el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
-  el.addEventListener('pointerdown', e => {
+  if (preview) el.addEventListener('click', e => {
     if (e.target.closest('.map-zoom,.map-attr')) return;
+    const pin = e.target.closest('[data-pin]')?.dataset.pin;
+    if (pin) onMarker?.(pin); else onTap?.(null);
+  });
+  el.addEventListener('pointerdown', e => {
+    if (preview || e.target.closest('.map-zoom,.map-attr')) return;
     el.setPointerCapture?.(e.pointerId);
     pts.set(e.pointerId, rel(e));
     if (pts.size === 1) start = { ...rel(e), c: { ...c }, t: Date.now(), moved: false, pin: e.target.closest('[data-pin]')?.dataset.pin };
@@ -135,10 +141,11 @@ export function createMap(el, { lat = 35.3, lng = 24.5, z = 8, onTap, onMarker, 
   };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', e => { pts.delete(e.pointerId); pinch = null; start = null; pane.style.transform = ''; render(); });
-  el.addEventListener('wheel', e => { e.preventDefault(); const p = rel(e); zoomAt(e.deltaY < 0 ? 1 : -1, p.x, p.y); }, { passive: false });
+  el.addEventListener('wheel', e => { if (preview) return; e.preventDefault(); const p = rel(e); zoomAt(e.deltaY < 0 ? 1 : -1, p.x, p.y); }, { passive: false });
   el.querySelector('.map-zoom').addEventListener('click', e => {
     const b = e.target.closest('[data-z]'); if (b) zoomAt(Number(b.dataset.z));
     if (e.target.closest('[data-loc]')) onLocate?.();
+    if (e.target.closest('[data-expand]')) onExpand?.();
   });
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => render()) : null;
   ro?.observe(el);

@@ -322,11 +322,14 @@ export function guessMime(name, type) {
 // ===================== Plan dnia =====================
 // Wpisy dnia z różnych miejsc aplikacji, ułożone po godzinie; bez godziny na końcu
 const TYPE_ORDER = { plan: 0, ticket: 1, place: 2, todo: 3 };
+// Bilet podpięty do miejsca z tego samego dnia nie jest osobnym wpisem: trafia do wpisu miejsca (tickets)
 export function buildDay(day, { places = [], tickets = [], plan = [], todos = [] }) {
+  const here = places.filter(x => x.day === day), ids = new Set(here.map(x => x.id)), dayTickets = tickets.filter(x => x.valid_on === day);
+  const linked = id => dayTickets.filter(t => t.place_id === id).sort((a, b) => (a.at_time || '99').localeCompare(b.at_time || '99'));
   const out = [
     ...plan.filter(x => x.day === day).map(x => ({ type: 'plan', time: x.at_time, ref: x })),
-    ...tickets.filter(x => x.valid_on === day).map(x => ({ type: 'ticket', time: x.at_time, ref: x })),
-    ...places.filter(x => x.day === day).map(x => ({ type: 'place', time: x.start_time, ref: x })),
+    ...dayTickets.filter(x => !ids.has(x.place_id)).map(x => ({ type: 'ticket', time: x.at_time, ref: x })),
+    ...here.map(x => { const tk = linked(x.id); return { type: 'place', time: x.start_time || tk.find(t => t.at_time)?.at_time || null, ref: x, tickets: tk }; }),
     ...todos.filter(x => x.due_on === day && !x.done).map(x => ({ type: 'todo', time: null, ref: x })),
   ].map(e => ({ ...e, time: e.time ? String(e.time).slice(0, 5) : null }));
   return out.sort((a, b) => {
@@ -410,4 +413,29 @@ export function mapsQueryCandidates(q) {
 export function sortDishes(list) {
   const s = [...(list || [])].sort((a, b) => String(a.name).localeCompare(String(b.name), 'pl'));
   return { todo: s.filter(d => !d.tried), tried: s.filter(d => d.tried) };
+}
+
+// Koszty dzień po dniu: od najnowszego dnia, na końcu te bez daty; suma w złotówkach
+export function groupByDay(expenses) {
+  const by = new Map();
+  for (const e of expenses || []) { const k = e.spent_on || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(e); }
+  return [...by].sort(([a], [b]) => (a && b ? b.localeCompare(a) : a ? -1 : 1))
+    .map(([day, items]) => ({ day: day || null, items, total: fromCents(items.reduce((s, e) => s + cents(e.amount_pln), 0)) }));
+}
+
+// Pierwsze kroki nowego wyjazdu: co już zrobione
+export function starterSteps({ trip, members = [], expenses = [], places = [], plan = [], items = [] }) {
+  return [
+    { key: 'dates', done: !!trip.start_date },
+    { key: 'crew', done: members.length > 1 },
+    { key: 'budget', done: trip.budget != null },
+    { key: 'cost', done: expenses.length > 0 },
+    { key: 'place', done: places.length > 0 || plan.length > 0 },
+    { key: 'list', done: items.length > 0 },
+  ];
+}
+
+// „Co nowego”: wpisy nowsze niż ostatnio widziany (d = „RRRR-MM-DDTGG:MM”), od najnowszych
+export function unseenNews(list, seen) {
+  return [...(list || [])].filter(c => !seen || c.d > seen).sort((a, b) => b.d.localeCompare(a.d));
 }

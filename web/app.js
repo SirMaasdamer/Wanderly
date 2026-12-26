@@ -1,14 +1,16 @@
 // Wanderly: aplikacja (PWA). Widoki są renderowane jako HTML z ucieczką tekstu (esc), zdarzenia przez data-act.
 import { createClient } from './vendor/supabase/supabase.mjs';
 import { createMap } from './map.js';
-import { mutate, flush, banner, queued, isNetworkError } from './offline.js';
+import { mutate, flush, banner, queued, isNetworkError, withTimeout } from './offline.js';
 import { paintPlan, planCard, planActions, planForms } from './plan.js';
 import { loadWeather, weatherCard } from './weather.js';
 import { pushSection, pushActions } from './push.js';
+import { paintDashboard, paintCrew, paintSettle, dashActions } from './dashboard.js';
+import { maybeNews, markNewsSeen, newsActions } from './news.js';
 import { paintDishes, placeDishesHtml, dishesAt, dishCount, fromDb as dishesFromDb, dishActions, dishForms } from './dishes.js';
 import { paintSummary, paintCountry, extraActions, extraForms, attachReceipt, receiptField } from './extras.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
-  safeFileName, fileKind, fmtSize, guessMime, distanceKm, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, mapsQueryCandidates, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES, passwordProblem, PASSWORD_MIN } from './logic.js';
+  safeFileName, fileKind, fmtSize, guessMime, distanceKm, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, mapsQueryCandidates, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, groupByDay, CURRENCIES, passwordProblem, PASSWORD_MIN } from './logic.js';
 
 const CFG = window.APP_CONFIG;
 const APP_URL = location.origin + location.pathname;
@@ -45,14 +47,20 @@ const I = {
   list: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
-  people: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2c2.9.3 5 2.7 5 5.8"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19z"/></svg>',
+  cal: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h3M8 17h6"/></svg>',
 };
 
 // ===================== Narzędzia =====================
-function toast(msg, ms = 2600) {
+function toast(msg, ms = 2600, undo = null) {
+  document.querySelectorAll('.toast').forEach(x => x.remove());
   const t = document.createElement('div');
   t.className = 'toast'; t.textContent = msg; t.setAttribute('role', 'status');
-  document.body.append(t); setTimeout(() => t.remove(), ms);
+  if (undo) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Cofnij';
+    b.addEventListener('click', () => { t.remove(); Promise.resolve(undo()).catch(e => toast(authError(e))); }); t.append(b);
+  }
+  document.body.append(t); setTimeout(() => t.remove(), undo ? Math.max(ms, 6000) : ms);
 }
 // ===================== Nawigacja =====================
 // Każdy ekran to wpis w historii. Zakładki wyjazdu podmieniają wpis (wstecz nie skacze po zakładkach), podstrony go dodają.
@@ -73,11 +81,12 @@ function goUp(to) {
   to = normHash(to);
   if (UI.pages.length) closeAll();
   if (UI.popping) { UI.after = () => goUp(to); return; }
-  if (NAV.stack.length > 1 && NAV.stack.at(-2) === to) history.back(); else go(to, { replace: true });
+  const at = NAV.stack.lastIndexOf(to, NAV.stack.length - 2);
+  if (NAV.stack.length > 1 && at >= 0) { NAV.jump = at; history.go(at - NAV.stack.length + 1); } else go(to, { replace: true });
 }
 function route() {
   const h = decodeURIComponent(location.hash.replace(/^#/, ''));
-  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|miejsca|dania|ekipa|bilety|plan|podsumowanie|kraj))?$/.exec(h);
+  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|rozliczenie|listy|miejsca|dania|ekipa|bilety|plan|podsumowanie|kraj))?$/.exec(h);
   if (m) return { name: 'trip', id: m[1], tab: m[2] || 'pulpit' };
   if (['nowy', 'konto', 'zaproszenie', 'nowe-haslo'].includes(h)) return { name: h };
   return { name: 'home' };
@@ -88,7 +97,7 @@ function setTabs(tripId, current) {
   if (!tripId) { nav.hidden = true; return; }
   nav.hidden = false;
   const t = (key, label, icon) => `<button class="tab" data-act="tab" data-to="#w/${tripId}${key === 'pulpit' ? '' : '/' + key}" ${current === key ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
-  $('#tabs-in').innerHTML = t('pulpit', 'Pulpit', I.home) + t('koszty', 'Koszty', I.wallet) + t('listy', 'Listy', I.list) + t('miejsca', 'Miejsca', I.pin) + t('ekipa', 'Ekipa', I.people);
+  $('#tabs-in').innerHTML = t('pulpit', 'Pulpit', I.home) + t('plan', 'Plan', I.cal) + t('miejsca', 'Miejsca', I.pin) + t('koszty', 'Koszty', I.wallet) + t('listy', 'Listy', I.list);
 }
 const avatarBtn = () => S.profile ? `<button class="avatar" data-act="go" data-to="#konto" aria-label="Twoje konto">${esc(initials(S.profile.display_name))}</button>` : '';
 const brandTop = () => `<div class="brand"><i aria-hidden="true"></i>Wanderly</div>${avatarBtn()}`;
@@ -142,7 +151,7 @@ function sheet(html, opts = {}) {
     main.setAttribute('form', form.id);
     const foot = document.createElement('div'); foot.className = 'sheet-foot'; foot.append(main);
     page.el.append(foot); page.el.classList.add('has-foot');
-  }
+  } else if (opts.foot) { page.el.insertAdjacentHTML('beforeend', `<div class="sheet-foot">${opts.foot}</div>`); page.el.classList.add('has-foot'); }
   box.setAttribute('aria-label', page.el.querySelector('.sheet-body h2')?.textContent.trim() || 'Okienko');
   page.el.querySelector('[autofocus]')?.focus();
 }
@@ -150,10 +159,11 @@ function sheet(html, opts = {}) {
 function dropPage(refresh) {
   const p = UI.pages.pop(); if (!p) return;
   if (p.kind === 'viewer' && p.el.dataset.url) URL.revokeObjectURL(p.el.dataset.url);
-  p.el.remove();
+  p.el.remove(); p.onClose?.();
   const q = topPage();
   if (!UI.pages.some(x => x.kind === 'sheet')) $('#layer > .sheet-bg')?.remove();
   if (!q) { $('#layer').innerHTML = ''; if (S.dirty) { S.dirty = false; rerender(); } return; }
+  if (q.kind === 'viewer') { if (refresh) q.refresh?.(); return; }
   if (q.kind === 'sheet' && q.el.hidden) {
     q.el.hidden = false; q.el.classList.remove('fwd', 'bwd'); void q.el.offsetWidth; q.el.classList.add('bwd');
     if (refresh && q.refresh) q.refresh();
@@ -179,10 +189,10 @@ function uiBack(btn) { if (!UI.pages.length || !confirmDiscard(btn)) return; dro
 const openOnce = (key, open) => UI.pages.at(-2)?.key === key ? uiBack() : open();
 function uiCloseAll(btn) { if (!UI.pages.length || !confirmDiscard(btn)) return; closeAll(); }
 // Podgląd pliku (bilet, paragon) na cały ekran: też poziom w historii
-function openViewer(html) {
+function openViewer(html, { onClose = null, refresh = null } = {}) {
   $('#layer').insertAdjacentHTML('beforeend', html);
   const el = $('#layer').lastElementChild;
-  UI.pages.push({ kind: 'viewer', el }); histPush();
+  UI.pages.push({ kind: 'viewer', el, onClose, refresh }); histPush();
   return el;
 }
 window.addEventListener('popstate', ev => {
@@ -212,51 +222,115 @@ document.addEventListener('pointerdown', ev => {
   };
   addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
 });
+// Pomarańczowy przycisk schodzi z drogi przy przewijaniu w dół, wraca przy przewijaniu w górę i na końcach strony
+let lastY = 0;
+window.addEventListener('scroll', () => {
+  const y = Math.max(0, scrollY), end = innerHeight + y >= document.documentElement.scrollHeight - 60, d = y - lastY;
+  if (Math.abs(d) < 6 && !end && y > 20) return;
+  $('.fab')?.classList.toggle('away', d > 0 && y > 20 && !end); lastY = y;
+}, { passive: true });
+// Klawiatura telefonu: okienko mieści się nad nią razem z przyciskiem „Zapisz”, a pole, w które piszesz, zostaje widoczne
+{
+  const vv = window.visualViewport, root = document.documentElement;
+  const fit = () => {
+    const on = vv.scale < 1.05 && innerHeight - vv.height > 120;
+    root.classList.toggle('kb', on);
+    if (!on) return;
+    root.style.setProperty('--vvh', vv.height + 'px'); root.style.setProperty('--vvt', vv.offsetTop + 'px');
+    showField();
+  };
+  const showField = () => {
+    const el = document.activeElement, body = el?.closest?.('.sheet-body'); if (!body) return;
+    const a = el.getBoundingClientRect(), b = body.getBoundingClientRect();
+    if (a.top < b.top + 24 || a.bottom > b.bottom - 8) body.scrollTop += a.top - b.top - Math.max(24, (b.height - a.height) / 3);
+  };
+  vv?.addEventListener('resize', fit); vv?.addEventListener('scroll', fit);
+  document.addEventListener('focusin', () => { if (root.classList.contains('kb')) setTimeout(showField, 60); });
+}
 // Pełne odświeżenie ekranu bez skoku na górę strony
 function rerender() { const y = scrollY; return Promise.resolve(render()).then(() => scrollTo(0, y)); }
-const busy = (btn, on) => { if (btn) { btn.disabled = on; if (on) { btn.dataset.label = btn.textContent; btn.textContent = 'Chwileczkę…'; } else if (btn.dataset.label) btn.textContent = btn.dataset.label; } };
+const busy = (btn, on) => { if (btn?.classList.contains('add-btn')) { btn.disabled = on; return; } if (btn) { btn.disabled = on; if (on) { btn.dataset.label = btn.textContent; btn.textContent = 'Chwileczkę…'; } else if (btn.dataset.label) btn.textContent = btn.dataset.label; } };
 
 // ===================== Dane =====================
 async function loadProfile() {
   const { data, error } = await sb.from('profiles').select('id, display_name').eq('id', me()).maybeSingle();
   if (error) throw error;
   S.profile = data || { id: me(), display_name: S.session.user.email.split('@')[0] };
+  LS.set('profile', S.profile);
 }
+const LOAD_MS = 15000;
+// Lista wyjazdów. Zwraca true, gdy coś się zmieniło; bez sieci zostaje to, co jest w telefonie.
 async function loadTrips() {
-  const { data, error } = await sb.from('trips')
-    .select('id, name, destination, start_date, end_date, budget, created_at, trip_members(id, user_id, display_name, role)');
-  if (error) { if (!navigator.onLine || isNetworkError(error)) { S.trips = LS.get('trips', []); return; } throw error; }
-  S.trips = data; LS.set('trips', data);
+  let r;
+  try { r = await withTimeout(sb.from('trips').select('id, name, destination, start_date, end_date, budget, created_at, trip_members(id, user_id, display_name, role)'), LOAD_MS); } catch (e) { r = { error: e }; }
+  if (r.error) { if (!navigator.onLine || isNetworkError(r.error)) { S.trips = S.trips || LS.get('trips', []); return false; } throw r.error; }
+  const changed = JSON.stringify(S.trips) !== JSON.stringify(r.data);
+  S.trips = r.data; LS.set('trips', r.data);
+  return changed;
 }
-async function loadTrip(id) {
+const SNAP = ['trip', 'members', 'cats', 'expenses', 'settlements', 'items', 'places', 'tickets', 'plan', 'dishes'];
+const snapshot = () => Object.fromEntries(SNAP.map(k => [k, S[k]]));
+// Kopia wyjazdu z telefonu na ekran (od razu, bez czekania na internet)
+function adoptCached(id) {
+  const c = LS.get('trip_' + id); if (!c?.trip) return false;
+  Object.assign(S, { dishes: [], plan: [] }, c); return true;
+}
+// Dane wyjazdu z bazy. Zwraca true, gdy coś się zmieniło; bez sieci zostaje kopia z telefonu.
+async function loadTrip(id, again = 0) {
   if (navigator.onLine && queued().length) await flush();
-  const [t, m, c, e, st, li, pl, tk, pi, di] = await Promise.all([
-    sb.from('trips').select('*').eq('id', id).maybeSingle(),
-    sb.from('trip_members').select('id, user_id, display_name, role, created_at').eq('trip_id', id).order('created_at'),
-    sb.from('categories').select('id, name, icon, position').eq('trip_id', id).order('position'),
-    sb.from('expenses').select('*, expense_shares(member_id, amount_pln)').eq('trip_id', id).order('spent_on', { ascending: false, nullsFirst: true }).order('created_at', { ascending: false }),
-    sb.from('settlements').select('*').eq('trip_id', id).order('created_at'),
-    sb.from('list_items').select('*').eq('trip_id', id).order('position').order('created_at'),
-    sb.from('places').select('*').eq('trip_id', id).order('day', { nullsFirst: false }).order('created_at'),
-    sb.from('tickets').select('*').eq('trip_id', id).order('valid_on', { nullsFirst: false }).order('created_at'),
-    sb.from('plan_items').select('*').eq('trip_id', id).order('day').order('at_time', { nullsFirst: false }),
-    sb.from('dishes').select('*, dish_places(place_id)').eq('trip_id', id).order('created_at'),
-  ]);
-  const err = [t, m, c, e, st, li, pl, tk, pi, di].find(x => x.error)?.error;
+  let rs; const rev = S.rev || 0;
+  try {
+    rs = await withTimeout(Promise.all([
+      sb.from('trips').select('*').eq('id', id).maybeSingle(),
+      sb.from('trip_members').select('id, user_id, display_name, role, created_at').eq('trip_id', id).order('created_at'),
+      sb.from('categories').select('id, name, icon, position').eq('trip_id', id).order('position'),
+      sb.from('expenses').select('*, expense_shares(member_id, amount_pln)').eq('trip_id', id).order('spent_on', { ascending: false, nullsFirst: true }).order('created_at', { ascending: false }),
+      sb.from('settlements').select('*').eq('trip_id', id).order('created_at'),
+      sb.from('list_items').select('*').eq('trip_id', id).order('position').order('created_at'),
+      sb.from('places').select('*').eq('trip_id', id).order('day', { nullsFirst: false }).order('created_at'),
+      sb.from('tickets').select('*').eq('trip_id', id).order('valid_on', { nullsFirst: false }).order('created_at'),
+      sb.from('plan_items').select('*').eq('trip_id', id).order('day').order('at_time', { nullsFirst: false }),
+      sb.from('dishes').select('*, dish_places(place_id)').eq('trip_id', id).order('created_at'),
+    ]), LOAD_MS);
+  } catch (e) { rs = [{ error: e }]; }
+  const err = rs.find(x => x.error)?.error;
   if (err) {
-    const cached = LS.get('trip_' + id);
-    if ((!navigator.onLine || isNetworkError(err)) && cached) { Object.assign(S, { dishes: [] }, cached); await refreshOffline(); return; }
+    if (!navigator.onLine || isNetworkError(err)) {
+      if (S.trip?.id === id) return false;
+      if (adoptCached(id)) { await refreshOffline(); return true; }
+    }
     throw err;
   }
+  if (S.trip && S.trip.id !== id && route().id !== id) return false;   // w międzyczasie otwarto inny wyjazd
+  if (S.trip?.id === id && (S.rev || 0) !== rev) return again < 2 ? loadTrip(id, again + 1) : false;   // w trakcie wczytywania zapisano zmianę
+  if (queued().length && S.trip?.id === id) return false;              // zmiany z telefonu jeszcze nie dotarły do bazy: nie cofamy ich na ekranie
+  const [t, m, c, e, st, li, pl, tk, pi, di] = rs, before = JSON.stringify(snapshot());
   S.trip = t.data; S.members = m.data || []; S.cats = c.data || []; S.expenses = e.data || []; S.settlements = st.data || []; S.items = li.data || []; S.places = pl.data || []; S.tickets = tk.data || []; S.plan = pi.data || []; S.dishes = dishesFromDb(di.data);
+  S.tripAt = Date.now(); S.tripAtId = id;
   await refreshOffline();
-  cacheTrip();
+  if (S.trip) cacheTrip(); else forgetTrip(id);
   watchTrip(id);
+  return before !== JSON.stringify(snapshot());
+}
+// Odświeżenie w tle: ekran zmienia się tylko, gdy przyszło coś nowego, i nigdy w trakcie wpisywania
+const typing = () => !!document.activeElement?.matches('input,select,textarea') || [...document.querySelectorAll('#view form.add input[name=title]')].some(i => i.value.trim());
+function softRepaint() { if ($('#layer').innerHTML || typing()) S.dirty = true; else { const y = scrollY; repaintScreen(); scrollTo(0, y); } }
+function repaintScreen() {
+  const r = route();
+  if (r.name === 'home') return paintHome();
+  if (r.name !== 'trip') return;
+  if (!S.trip) return noTrip();
+  paintTrip(r);
+}
+function refresh() {
+  const r = route();
+  if (r.name === 'home') return loadTrips().then(ch => { if (ch && route().name === 'home') softRepaint(); }).catch(() => {});
+  if (r.name === 'trip') return loadTrip(r.id).then(ch => { const n = route(); if (ch && n.name === 'trip' && n.id === r.id) softRepaint(); }).catch(() => {});
+  return Promise.resolve();
 }
 // Kopia wyjazdu w telefonie (tryb offline); po zmianach zapisanych w kolejce aktualizujemy ją od razu
 function cacheTrip() {
-  if (S.trip) LS.set('trip_' + S.trip.id, { trip: S.trip, members: S.members, cats: S.cats, expenses: S.expenses, settlements: S.settlements,
-    items: S.items, places: S.places, tickets: S.tickets, plan: S.plan, dishes: S.dishes });
+  if (S.trip) LS.set('trip_' + S.trip.id, snapshot());
 }
 // Zmiany na żywo: gdy ktoś z ekipy coś zmieni, odświeżamy widok (chyba że właśnie coś wpisujesz).
 function watchTrip(id) {
@@ -279,12 +353,13 @@ function watchTrip(id) {
 let remoteTimer;
 function onRemote() {
   clearTimeout(remoteTimer);
-  remoteTimer = setTimeout(async () => {
-    const r = route(); if (r.name !== 'trip') return;
-    try { await loadTrip(r.id); } catch { return; }
-    if ($('#layer').innerHTML || document.activeElement?.matches('input,select,textarea')) S.dirty = true; else rerender();
-  }, 300);
+  remoteTimer = setTimeout(() => { if (route().name === 'trip') refresh(); }, 300);
 }
+document.addEventListener('focusout', () => setTimeout(() => { if (S.dirty && !$('#layer').innerHTML && !typing()) { S.dirty = false; softRepaint(); } }, 400));
+// Powrót do aplikacji po przerwie: zmiany ekipy z tego czasu mogły nie dojść na żywo
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.session && Date.now() - (S.tripAt || 0) > 60000) refresh();
+});
 
 // ===================== Widoki =====================
 async function render() {
@@ -376,9 +451,9 @@ function viewNewPassword() {
 async function viewHome() {
   setTabs(null); setTop(brandTop());
   sb.rpc('my_invites').then(({ data }) => { const n = JSON.stringify(data || []); if (n !== JSON.stringify(S.myInvites || [])) { S.myInvites = data || []; if (route().name === 'home') paintHome(); } }).catch(() => {});
-  if (!S.trips) { $('#view').innerHTML = '<div class="empty">Wczytuję wyjazdy…</div>'; await loadTrips(); }
-  else loadTrips().then(() => { if (route().name === 'home') paintHome(); }).catch(() => {});
-  paintHome();
+  if (!S.trips) S.trips = LS.get('trips');
+  if (!S.trips) { $('#view').innerHTML = '<div class="empty">Wczytuję wyjazdy…</div>'; await loadTrips(); return paintHome(); }
+  paintHome(); refresh();
 }
 function paintHome() {
   setTimeout(maybeTour, 300);
@@ -438,33 +513,39 @@ function viewNewTrip() {
     <form class="form card" data-form="new-trip">${tripForm()}<button class="btn" type="submit">Załóż wyjazd</button></form>`;
 }
 
+function forgetTrip(id) {
+  LS.del('trip_' + id); S.trips = (S.trips || LS.get('trips', [])).filter(t => t.id !== id); LS.set('trips', S.trips); S.trip = null;
+}
+function noTrip() {
+  setTabs(null); setTop(backTop('#', 'Wyjazdy'));
+  $('#view').innerHTML = '<div class="empty"><b>Nie ma takiego wyjazdu</b>Możliwe, że został usunięty albo nie należysz już do ekipy.</div>';
+}
 async function viewTrip(r) {
-  if (S.trip?.id !== r.id) { $('#view').innerHTML = '<div class="empty">Wczytuję…</div>'; S.mapView = null; await loadTrip(r.id); }
-  else loadTrip(r.id).then(() => { const n = route(); if (n.name === 'trip' && n.id === r.id && !$('#layer').innerHTML) paintTrip(n); }).catch(() => {});
-  if (!S.trip) {
-    setTabs(null); setTop(backTop('#', 'Wyjazdy'));
-    $('#view').innerHTML = '<div class="empty"><b>Nie ma takiego wyjazdu</b>Możliwe, że został usunięty albo nie należysz już do ekipy.</div>';
-    return;
+  if (S.trip?.id !== r.id) {
+    S.mapView = null; S.weather = null; S.placeDay = undefined; S.placeKinds = null; S.planDay = null;
+    // najpierw kopia z telefonu, nowe dane doczytują się w tle
+    if (!adoptCached(r.id)) { S.trip = null; $('#view').innerHTML = '<div class="empty">Wczytuję…</div>'; await loadTrip(r.id); if (!S.trip) return noTrip(); return paintTrip(route()); }
+    refreshOffline().then(() => { if (route().tab === 'bilety') softRepaint(); }).catch(() => {});
   }
   paintTrip(r);
+  if (S.tripAtId !== r.id || Date.now() - (S.tripAt || 0) > 4000) refresh();
 }
-const SUBPAGES = ['bilety', 'plan', 'podsumowanie', 'kraj'];
+// Zakładki na dolnym pasku i ekrany, które do nich należą. Podstrony wracają tam, skąd je otwarto (Pulpit, Plan, Koszty…).
+const TAB_NAME = { pulpit: 'Pulpit', plan: 'Plan', miejsca: 'Miejsca', dania: 'Miejsca', koszty: 'Koszty', rozliczenie: 'Koszty', listy: 'Listy' };
+const TAB_OF = { dania: 'miejsca', rozliczenie: 'koszty' };
+const SUBPAGES = ['bilety', 'ekipa', 'podsumowanie', 'kraj'];
+const PAINT = { pulpit: () => paintDashboard(), ekipa: () => paintCrew(), koszty: () => paintCosts(), rozliczenie: () => paintSettle(), listy: () => paintLists(),
+  miejsca: () => paintPlaces(), dania: () => paintDishes(), bilety: () => paintTickets(), plan: () => paintPlan(), podsumowanie: () => paintSummary(), kraj: () => paintCountry() };
+function parentTab(id) {
+  const m = new RegExp(`^#w/${id}(?:/([a-z]+))?$`).exec(NAV.stack.at(-2) || ''), t = m ? m[1] || 'pulpit' : 'pulpit';
+  return TAB_NAME[t] ? t : 'pulpit';
+}
 function paintTrip(r) {
   if (S.map && r.tab !== 'miejsca') { S.map.destroy(); S.map = null; stopGeo(); }
-  // Bilety, plan, podsumowanie i ściągawka to podstrony Pulpitu: „‹” wraca na Pulpit, a nie do listy wyjazdów
-  const sub = SUBPAGES.includes(r.tab);
-  setTabs(r.id, sub ? 'pulpit' : r.tab === 'dania' ? 'miejsca' : r.tab);
-  setTop(sub ? backTop('#w/' + r.id, 'Pulpit', avatarBtn()) : backTop('#', 'Wyjazdy', avatarBtn()));
-  if (r.tab === 'pulpit') return paintDashboard();
-  if (r.tab === 'ekipa') return paintCrew();
-  if (r.tab === 'koszty') return paintCosts();
-  if (r.tab === 'listy') return paintLists();
-  if (r.tab === 'miejsca') return paintPlaces();
-  if (r.tab === 'dania') return paintDishes();
-  if (r.tab === 'bilety') return paintTickets();
-  if (r.tab === 'plan') return paintPlan();
-  if (r.tab === 'podsumowanie') return paintSummary();
-  if (r.tab === 'kraj') return paintCountry();
+  const sub = SUBPAGES.includes(r.tab), from = sub ? parentTab(r.id) : r.tab;
+  setTabs(r.id, TAB_OF[from] || from);
+  setTop(sub ? backTop('#w/' + r.id + (from === 'pulpit' ? '' : '/' + from), from === 'rozliczenie' ? 'Rozliczenie' : TAB_NAME[from], avatarBtn()) : backTop('#', 'Wyjazdy', avatarBtn()));
+  return PAINT[r.tab]?.();
 }
 // ----- pomocnicze do kosztów -----
 const CAT_ICON = { car: '🚗', bed: '🛏️', food: '🍽️', ticket: '🎟️', dots: '•' };
@@ -474,109 +555,46 @@ const memberName = id => S.members.find(m => m.id === id)?.display_name || '—'
 const shortDate = d => { const x = parseDate(d); return x ? x.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' }) : ''; };
 const money = v => `<span class="num">${esc(fmtMoney(v))}</span>`;
 
-function paintDashboard() {
-  const t = S.trip, st = tripStatus(t.start_date, t.end_date), days = tripDays(t.start_date, t.end_date), n = S.members.length;
-  const range = fmtRange(t.start_date, t.end_date), sum = summarize(S.expenses, t.budget, myMember()?.id);
-  const max = Math.max(1, ...sum.byCategory.map(c => c.total));
-  const todos = S.items.filter(i => i.kind === 'todo' && !i.done).sort((a, b) => (a.due_on || '9').localeCompare(b.due_on || '9')).slice(0, 3);
-  $('#view').innerHTML = `
-    <section class="hero">
-      <h1>${esc(t.name)}</h1>
-      ${t.destination ? `<div class="where">${esc(t.destination)}</div>` : ''}
-      <div class="row">
-        ${range ? `<span class="pill">${esc(range)}</span>` : ''}
-        <span class="pill ${st.kind === 'soon' || st.kind === 'now' ? 'hot' : ''}">${esc(st.label)}</span>
-        ${days ? `<span class="pill">${days} ${plural(days, 'dzień', 'dni', 'dni')}</span>` : ''}
-        ${isOrganizer() ? '<button class="pill edit" data-act="edit-trip">Edytuj</button>' : ''}
-      </div>
-    </section>
-    ${planCard()}
-    <div id="wx-slot">${weatherCard()}</div>
-    <div class="stats">
-      <div class="stat"><small>Budżet</small><strong>${t.budget != null ? money(t.budget) : '—'}</strong></div>
-      <div class="stat"><small>Zostaje w budżecie</small><strong class="${sum.left != null && sum.left < 0 ? 'neg' : ''}">${sum.left != null ? money(sum.left) : '—'}</strong></div>
-      <div class="stat"><small>Wydane</small><strong>${money(sum.spent)}</strong></div>
-      <div class="stat"><small>Zaplanowane</small><strong>${money(sum.planned)}</strong></div>
-    </div>
-    <div class="card mine"><span>Twoja część kosztów</span><strong>${money(sum.mine)}</strong></div>
-    ${sum.byCategory.length ? `<div class="card"><div class="card-h">Na co idą pieniądze</div>
-      ${sum.byCategory.map(c => { const cat = catOf(c.category_id); return `<div class="bar"><span>${catIcon(cat)} ${esc(cat?.name || 'Bez kategorii')}</span><b>${money(c.total)}</b>
-        <i style="width:${Math.max(3, Math.round(c.total / max * 100))}%"></i></div>`; }).join('')}</div>` : ''}
-    ${ticketsCard()}
-    ${todos.length ? `<div class="card"><div class="card-h">Do załatwienia <button class="link" data-act="go-list" data-kind="todo">wszystko</button></div>
-      ${todos.map(itemRow).join('')}</div>` : ''}
-    ${n === 1 ? `<div class="card"><b>Zaproś ekipę</b><p class="sub" style="margin:4px 0 12px">Wyślij link znajomym, z którymi jedziesz. Każdy zobaczy ten sam wyjazd.</p>
-      <button class="btn" data-act="invite">Zaproś do wyjazdu</button></div>` : ''}
-    <div class="row2 dash-links"><button class="btn ghost" data-act="go" data-to="#w/${t.id}/podsumowanie">📊 Podsumowanie</button>
-      <button class="btn ghost" data-act="go" data-to="#w/${t.id}/kraj">🧭 Ściągawka</button></div>
-    <button class="fab" data-act="expense">+ Wydatek</button>`;
-  loadWeather().then(() => { const slot = $('#wx-slot'); if (slot) slot.innerHTML = weatherCard(); }).catch(() => {});
-}
-
-function ticketsCard() {
-  const today = isoDate(new Date()), list = S.tickets;
-  const now = list.filter(t => t.valid_on === today), next = list.filter(t => t.valid_on && t.valid_on > today).sort((a, b) => a.valid_on.localeCompare(b.valid_on)).slice(0, 2);
-  const show = now.length ? now : next;
-  return `<div class="card tickets-card"><div class="card-h">🎫 Bilety i dokumenty <button class="link" data-act="go" data-to="#w/${S.trip.id}/bilety">${list.length ? 'wszystkie (' + list.length + ')' : 'dodaj'}</button></div>
-    ${show.length ? `<div class="sub-h">${now.length ? 'Na dziś' : 'Najbliższe'}</div>${show.map(ticketRow).join('')}`
-      : `<p class="sub" style="margin:0">${list.length ? 'Bilety bez daty znajdziesz na liście.' : 'Trzymaj tu bilety, rezerwacje i dokumenty. Otworzysz je także bez internetu.'}</p>`}</div>`;
-}
+const fabHtml = (act, label) => `<button class="fab" data-act="${act}">${label}</button>`;
+// Zakładka Koszty ma dwie części: lista wydatków i rozliczenie
+const costsSeg = cur => `<div class="seg" role="group">${[['koszty', 'Wydatki'], ['rozliczenie', 'Rozliczenie']].map(([k, l]) =>
+  `<button data-act="tab" data-to="#w/${S.trip.id}/${k}" aria-pressed="${cur === k}">${l}</button>`).join('')}</div>`;
 function paintCosts() {
   const f = S.costFilter, list = S.expenses.filter(e => f === 'all' || e.status === f);
-  const sum = summarize(S.expenses, S.trip.budget, myMember()?.id);
-  const groups = new Map();
-  for (const e of list) { const k = e.category_id || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
-  const order = [...groups.keys()].sort((a, b) => (catOf(a)?.position ?? 99) - (catOf(b)?.position ?? 99));
-  const seg = (v, l) => `<button data-act="cost-filter" data-v="${v}" aria-pressed="${f === v}">${l}</button>`;
+  const sum = summarize(S.expenses, S.trip.budget, myMember()?.id), st = tripStatus(S.trip.start_date, S.trip.end_date).kind;
+  const by = LS.get('cost_group') || (st === 'now' || st === 'past' ? 'day' : 'cat');   // w trakcie i po wyjeździe domyślnie dzień po dniu
+  const chip = (v, l) => `<button data-act="cost-filter" data-v="${v}" aria-pressed="${f === v}">${l}</button>`;
+  const grp = (v, l) => `<button data-act="cost-group" data-v="${v}" aria-pressed="${by === v}">${l}</button>`;
+  const block = (title, total, items) => `<div class="section-title">${title} <span>${esc(fmtMoney(total))}</span></div>
+    <div class="card list-card">${items.map(e => expenseRow(e, by)).join('')}</div>`;
+  let body = '';
+  if (by === 'day') body = groupByDay(list).map(g => block(g.day ? esc(dayLabel(g.day)) : 'Bez daty', g.total, g.items)).join('');
+  else {
+    const groups = new Map();
+    for (const e of list) { const k = e.category_id || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+    body = [...groups.keys()].sort((a, b) => (catOf(a)?.position ?? 99) - (catOf(b)?.position ?? 99)).map(k => {
+      const items = groups.get(k), cat = catOf(k);
+      return block(`${catIcon(cat)} ${esc(cat?.name || 'Bez kategorii')}`, items.reduce((s, e) => s + cents(e.amount_pln), 0) / 100, items);
+    }).join('');
+  }
   $('#view').innerHTML = `
     <div class="vh"><h1>Koszty</h1><div class="sub">Razem ${esc(fmtMoney(sum.total))} · wydane ${esc(fmtMoney(sum.spent))}</div></div>
-    <div class="seg three" role="group">${seg('all', 'Wszystkie')}${seg('spent', 'Wydane')}${seg('planned', 'Planowane')}</div>
-    <button class="btn ghost" data-act="fuel">⛽ Kalkulator paliwa</button>
-    ${list.length ? order.map(k => {
-      const items = groups.get(k), cat = catOf(k), tot = items.reduce((s, e) => s + cents(e.amount_pln), 0) / 100;
-      return `<div class="section-title">${catIcon(cat)} ${esc(cat?.name || 'Bez kategorii')} <span>${esc(fmtMoney(tot))}</span></div>
-        <div class="card list-card">${items.map(expenseRow).join('')}</div>`;
-    }).join('') : `<div class="empty card"><b>${f === 'all' ? 'Jeszcze nic tu nie ma' : 'Brak kosztów w tym widoku'}</b>Dodaj pierwszy koszt przyciskiem na dole albo policz paliwo kalkulatorem.</div>`}
-    <button class="fab" data-act="expense">+ Wydatek</button>`;
+    ${costsSeg('koszty')}
+    ${S.expenses.length ? `<div class="chips" role="group" aria-label="Pokaż">${chip('all', 'Wszystkie')}${chip('spent', 'Wydane')}${chip('planned', 'Planowane')}</div>` : ''}
+    <div class="tools">${S.expenses.length ? `<div class="mini-seg" role="group" aria-label="Układ listy">${grp('day', 'Dni')}${grp('cat', 'Kategorie')}</div>` : '<span></span>'}
+      <button class="link" data-act="fuel">⛽ Kalkulator paliwa</button></div>
+    ${list.length ? body : `<div class="empty card"><b>${f === 'all' ? 'Jeszcze nic tu nie ma' : 'Brak kosztów w tym widoku'}</b>Dodaj pierwszy koszt przyciskiem na dole albo policz paliwo kalkulatorem.</div>`}
+    ${fabHtml('expense', '+ Wydatek')}`;
 }
-function expenseRow(e) {
-  const meta = [e.paid_by ? `płaci ${memberName(e.paid_by)}` : '', shortDate(e.spent_on), `${(e.expense_shares || []).length} os.`].filter(Boolean).join(' · ');
+function expenseRow(e, by = 'cat') {
+  const n = (e.expense_shares || []).length, cat = catOf(e.category_id);
+  const meta = [e.paid_by ? `płaci ${memberName(e.paid_by)}` : '', by === 'day' ? '' : shortDate(e.spent_on), `${n} os.`].filter(Boolean).join(' · ');
   return `<button class="row-item" data-act="expense" data-id="${e.id}">
+    ${by === 'day' ? `<span class="kind sm" title="${esc(cat?.name || 'Bez kategorii')}">${catIcon(cat)}</span>` : ''}
     <span class="mid"><b>${esc(e.title)}</b><span>${esc(meta)}</span></span>
     <span class="amt"><b>${money(e.amount_pln)}</b>${e.currency !== 'PLN' ? `<small>${esc(fmtMoney(e.amount, e.currency))}</small>` : ''}
       ${e.status === 'planned' ? '<em class="badge">plan</em>' : ''}${e.receipt_path ? '<small>🧾</small>' : ''}</span></button>`;
 }
-
-function paintCrew() {
-  const org = isOrganizer();
-  const bal = balances(S.members, S.expenses, S.settlements), tr = transfers(bal);
-  const row = m => {
-    const mine = m.user_id === me();
-    const role = m.role === 'organizer' ? 'Organizator' : m.user_id ? 'Uczestnik' : 'Bez konta (do rozliczeń)';
-    const action = mine ? (m.role !== 'organizer' ? '<button class="x" data-act="leave">Wypisz się</button>' : '')
-      : org ? `<button class="x" data-act="remove-member" data-id="${m.id}">Usuń</button>` : '';
-    const b = bal.get(m.id) / 100;
-    return `<div class="member"><span class="avatar" aria-hidden="true">${esc(initials(m.display_name))}</span>
-      <span class="who"><b>${esc(m.display_name)}${mine ? ' (Ty)' : ''}</b><span>${role}</span></span>
-      <span class="bal ${b > 0 ? 'pos' : b < 0 ? 'neg' : ''}">${b ? (b > 0 ? '+' : '−') + esc(fmtMoney(Math.abs(b))) : '0 zł'}</span>${action}</div>`;
-  };
-  $('#view').innerHTML = `
-    <div class="vh"><h1>Ekipa</h1><div class="sub">${esc(S.trip.name)}</div></div>
-    <div class="card">${S.members.map(row).join('')}</div>
-    <p class="sub" style="margin-top:-6px">Plus: ktoś zapłacił więcej, niż wynosi jego część. Minus: ktoś jest winien. Liczą się tylko koszty wydane.</p>
-    <div class="card"><div class="card-h">Kto komu ile</div>
-      ${tr.length ? tr.map(x => `<div class="transfer"><span><b>${esc(memberName(x.from))}</b> → <b>${esc(memberName(x.to))}</b></span>
-        <strong>${money(x.amount)}</strong><button class="btn small ghost" data-act="settle" data-from="${x.from}" data-to="${x.to}" data-amount="${x.amount}">Oddane</button></div>`).join('')
-        : '<p class="sub" style="margin:0">Wszyscy są rozliczeni.</p>'}
-      ${S.settlements.length ? `<div class="hist">${S.settlements.map(x => `<div><span>${esc(memberName(x.from_member))} oddał(a) ${esc(memberName(x.to_member))} ${esc(fmtMoney(x.amount_pln))}</span>
-        <button class="x" data-act="unsettle" data-id="${x.id}">cofnij</button></div>`).join('')}</div>` : ''}
-    </div>
-    <button class="btn" data-act="invite">Zaproś do wyjazdu</button>
-    ${org ? '<button class="btn ghost" data-act="add-guest">Dodaj osobę bez konta</button>' : ''}
-    <p class="sub">Osoba bez konta nie widzi wyjazdu, ale możesz ją uwzględnić w kosztach i rozliczeniu.</p>`;
-}
-
-// ----- listy -----
 const PACK_CATS = ['Ubrania', 'Sprzęt', 'Kosmetyki', 'Dokumenty', 'Elektronika', 'Jedzenie', 'Inne'];
 function itemRow(i) {
   const meta = i.kind === 'todo'
@@ -587,6 +605,12 @@ function itemRow(i) {
     <button class="item-t" data-act="item-edit" data-id="${i.id}"><b>${esc(i.title)}</b>${meta ? `<span>${esc(meta)}</span>` : ''}</button>
     ${i.kind === 'todo' && !i.done ? `<button class="x" data-act="item-cost" data-id="${i.id}">+ koszt</button>` : ''}</div>`;
 }
+// Jedno pole; kategoria, osoba i termin pokazują się dopiero po stuknięciu w nie
+const addForm = (kind, ph, more) => `<form class="add card ${S.addOpen ? 'open' : ''}" data-form="item" data-kind="${kind}">
+    <div class="add-main"><input class="i" name="title" maxlength="120" placeholder="${ph}" aria-label="Nowa pozycja" required autocomplete="off" enterkeyhint="done">
+      <button class="add-btn" type="submit" aria-label="Dodaj">+</button></div>
+    <div class="row2 add-more">${more}</div></form>`;
+document.addEventListener('focusin', ev => { const f = ev.target.closest?.('form.add'); if (f && !f.classList.contains('open')) { f.classList.add('open'); S.addOpen = true; } });
 function paintLists() {
   const k = S.listKind, mm = myMember()?.id;
   const seg = (v, l) => `<button data-act="list-kind" data-v="${v}" aria-pressed="${k === v}">${l}</button>`;
@@ -602,21 +626,17 @@ function paintLists() {
           .map(([c, its]) => `<div class="sub-h">${esc(c)}</div>${its.sort((a, b) => a.done - b.done).map(itemRow).join('')}`).join('')}</div>`
         : `<p class="sub">${hint}</p>`}`;
     };
-    body = `<form class="add card" data-form="item" data-kind="pack">
-        <input class="i" name="title" maxlength="120" placeholder="Co spakować? np. namiot" required autocomplete="off">
-        <div class="row2"><select class="i" name="category">${PACK_CATS.map(c => `<option>${c}</option>`).join('')}</select>
-          <select class="i" name="scope"><option value="shared">Wspólne</option><option value="mine">Moje</option></select></div>
-        <button class="btn small" type="submit">Dodaj</button></form>
-      <button class="btn ghost" data-act="tpl-open">📋 Szablony list</button>
-      ${block('Wspólne', shared, 'Rzeczy dla całej ekipy, np. namiot, kuchenka, apteczka. Przypisz, kto co bierze.')}
-      ${block('Moje', mine, 'Twoja osobista lista. Widzisz ją tylko Ty.')}`;
+    const empty = !shared.length && !mine.length;
+    body = `${addForm('pack', 'Dodaj, np. namiot', `<select class="i" name="category" aria-label="Kategoria">${PACK_CATS.map(c => `<option>${c}</option>`).join('')}</select>
+          <select class="i" name="scope" aria-label="Czyja lista"><option value="shared">Wspólne</option><option value="mine">Moje</option></select>`)}
+      ${empty ? `<div class="empty card"><b>Zacznij od szablonu</b>Gotowe listy na morze, góry, city break i podróż autem. Potem dopiszesz swoje.<p style="margin:14px 0 0"><button class="btn small" data-act="tpl-open">📋 Wybierz szablon</button></p></div>`
+        : `${block('Wspólne', shared, 'Rzeczy dla całej ekipy, np. namiot, kuchenka, apteczka. Przypisz, kto co bierze.')}
+      ${block('Moje', mine, 'Twoja osobista lista. Widzisz ją tylko Ty.')}
+      <button class="link center" data-act="tpl-open">📋 Szablony list</button>`}`;
   } else {
     const items = S.items.filter(i => i.kind === 'todo').sort((a, b) => a.done - b.done || (a.due_on || '9').localeCompare(b.due_on || '9'));
-    body = `<form class="add card" data-form="item" data-kind="todo">
-        <input class="i" name="title" maxlength="120" placeholder="Co załatwić? np. kupić winietę" required autocomplete="off">
-        <div class="row2"><select class="i" name="assignee">${memberOpts('', 'Kto?')}</select><input class="i" name="due" type="date" aria-label="Termin"></div>
-        <button class="btn small" type="submit">Dodaj</button></form>
-      ${items.length ? `<div class="card list-card">${items.map(itemRow).join('')}</div>` : '<p class="sub">Rezerwacje, zakupy, dokumenty. Przypisz osobę i termin, a przy rzeczach, które kosztują, dodaj od razu koszt.</p>'}`;
+    body = `${addForm('todo', 'Dodaj, np. kupić winietę', `<label class="f">Kto<select class="i" name="assignee">${memberOpts('', 'Nieprzypisane')}</select></label><label class="f">Termin<input class="i" name="due" type="date"></label>`)}
+      ${items.length ? `<div class="card list-card">${items.map(itemRow).join('')}</div>` : '<div class="empty card"><b>Co trzeba załatwić?</b>Rezerwacje, zakupy, dokumenty. Przypisz osobę i termin, a przy rzeczach, które kosztują, dodaj od razu koszt.</div>'}`;
   }
   $('#view').innerHTML = `<div class="vh"><h1>Listy</h1><div class="sub">${esc(S.trip.name)}</div></div>
     <div class="seg" role="group">${seg('pack', 'Do spakowania')}${seg('todo', 'Do załatwienia')}</div>${body}`;
@@ -663,6 +683,7 @@ function viewAccount() {
     <button class="btn ghost" data-act="feedback">Zgłoś błąd lub pomysł${fbUnseen() ? ' <span class="dot-new">nowa odpowiedź</span>' : ''}</button>
     ${S.admin ? '<button class="btn ghost" data-act="feedback-admin">Zgłoszenia użytkowników</button>' : ''}
     <button class="btn ghost" data-act="recommend">Poleć Wanderly znajomym</button>
+    <button class="btn ghost" data-act="news">Ostatnie nowości</button>
     <button class="btn ghost" data-act="tour" data-n="0">Jak działa Wanderly</button>
     <button class="btn danger" data-act="logout">Wyloguj się</button>`;
   pushSection().catch(() => {});
@@ -884,53 +905,84 @@ function placesFiltered() {
   const day = S.placeDay ?? 'all', kinds = S.placeKinds;
   return S.places.filter(p => (day === 'all' || (day === 'none' ? !p.day : p.day === day)) && (!kinds?.size || kinds.has(p.kind)));
 }
+const isDay = d => d !== 'all' && d !== 'none';
+function dayChips() {
+  const day = S.placeDay ?? 'all', days = [...new Set(S.places.map(p => p.day).filter(Boolean))].sort();
+  const chip = (v, l) => `<button data-act="place-day" data-v="${v}" aria-pressed="${day === v}">${l}</button>`;
+  return `${chip('all', 'Cały wyjazd')}${days.map(d => chip(d, dayNo(d) ? `Dzień ${dayNo(d)}` : shortDate(d))).join('')}${S.places.some(p => !p.day) ? chip('none', 'Bez dnia') : ''}`;
+}
+// Pinezki, trasa dnia i położenie mapy (ten sam zestaw na podglądzie i na pełnym ekranie)
+function fillMap(map, pad) {
+  const list = placesFiltered(), ordered = isDay(S.placeDay ?? 'all'), v = S.mapView;
+  if (S.me) map.setMe(S.me);
+  map.setMarkers(list.map((p, i) => ({ id: p.id, lat: p.lat, lng: p.lng, kind: p.kind, label: kindIcon(p.kind), title: p.name, muted: p.visited, badge: ordered ? i + 1 : null })));
+  map.setPath(ordered ? list : []);
+  if (v) map.setView(v.lat, v.lng, v.z);
+  else if (list.some(p => p.lat != null)) map.fit(pad);
+  else destCenter().then(c => { if (c && !S.mapView) map.setView(c.lat, c.lng, 9); }).catch(() => {});
+}
 function paintPlaces() {
-  const day = S.placeDay ?? 'all', list = placesFiltered();
-  const days = [...new Set(S.places.map(p => p.day).filter(Boolean))].sort();
+  if (!S.full) S.pin = null;
+  const day = S.placeDay ?? 'all', list = placesFiltered(), n = S.places.length;
   const counts = Object.fromEntries(Object.keys(KINDS).map(k => [k, S.places.filter(p => p.kind === k).length]));
-  const dchip = (v, l) => `<button data-act="place-day" data-v="${v}" aria-pressed="${day === v}">${l}</button>`;
   const groups = new Map();
   for (const p of list) { const k = p.day || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
   const keys = [...groups.keys()].sort((x, y) => (x || '9').localeCompare(y || '9'));
   const row = (p, i) => `<div class="place-row ${p.visited ? 'done' : ''}">
-      <button class="kind-dot" data-kind="${p.kind}" data-act="place-focus" data-id="${p.id}" aria-label="Pokaż na mapie">${kindIcon(p.kind)}${day !== 'all' && day !== 'none' ? `<i>${i + 1}</i>` : ''}</button>
+      <button class="kind-dot" data-kind="${p.kind}" data-act="place-focus" data-id="${p.id}" aria-label="Pokaż na mapie">${kindIcon(p.kind)}${isDay(day) ? `<i>${i + 1}</i>` : ''}</button>
       <button class="mid" data-act="place" data-id="${p.id}"><b>${esc(p.name)}</b><span>${esc([kindName(p.kind), dishesAt(p.id).length ? dishCount(dishesAt(p.id).length) : '', p.note].filter(Boolean).join(' · '))}</span></button>
       <button class="tick" data-act="place-visited" data-id="${p.id}" role="checkbox" aria-checked="${p.visited}" aria-label="Zaliczone: ${esc(p.name)}"></button></div>`;
   $('#view').innerHTML = `
-    <div class="vh"><h1>Miejsca</h1><div class="sub">${esc(S.trip.destination || S.trip.name)} · ${S.places.length} ${plural(S.places.length, 'miejsce', 'miejsca', 'miejsc')}, ${S.places.filter(p => p.visited).length} zaliczone</div></div>
+    <div class="vh"><h1>Miejsca</h1><div class="sub">${esc(S.trip.destination || S.trip.name)}${n ? ` · ${n} ${plural(n, 'miejsce', 'miejsca', 'miejsc')}, zaliczone: ${S.places.filter(p => p.visited).length}` : ''}</div></div>
     ${placesSeg('miejsca')}
     <div class="tripmap">
       <div id="map"></div>
-      ${S.places.length ? `<div class="day-chips">${dchip('all', 'Cały wyjazd')}${days.map(d => dchip(d, dayNo(d) ? `Dzień ${dayNo(d)}` : shortDate(d))).join('')}${S.places.some(p => !p.day) ? dchip('none', 'Bez dnia') : ''}</div>` : ''}
+      ${n ? `<div class="day-chips">${dayChips()}</div>` : ''}
       <div class="pin-card" id="pin-card" hidden></div>
     </div>
-    ${S.places.length ? `<div class="legend">${Object.entries(KINDS).filter(([k]) => counts[k]).map(([k, [i, n]]) =>
-      `<button class="leg" data-kind="${k}" data-act="place-kind" data-k="${k}" aria-pressed="${!S.placeKinds?.size || S.placeKinds.has(k)}">${i} ${n} <small>${counts[k]}</small></button>`).join('')}</div>` : ''}
+    ${n ? `<div class="legend">${Object.entries(KINDS).filter(([k]) => counts[k]).map(([k, [i, l]]) =>
+      `<button class="leg" data-kind="${k}" data-act="place-kind" data-k="${k}" aria-pressed="${!S.placeKinds?.size || S.placeKinds.has(k)}">${i} ${l} <small>${counts[k]}</small></button>`).join('')}</div>` : ''}
     ${list.length ? keys.map(k => `<div class="section-title">${k ? esc(dayLabel(k)) : 'Bez dnia'} <span>${groups.get(k).length}</span></div>
       <div class="card list-card">${groups.get(k).map(row).join('')}</div>`).join('')
-      : `<div class="empty card"><b>Wasze miejsca na mapie</b>W Mapach Google stuknij „Udostępnij”, skopiuj link i wklej go tutaj przyciskiem „+ Miejsce”. Nazwa i pinezka ustawią się same.</div>`}
-    <button class="fab" data-act="place-new">+ Miejsce</button>`;
+      : `<div class="empty card"><b>Wasze miejsca na mapie</b>W Mapach Google stuknij „Udostępnij” i skopiuj link, a potem dodaj go tutaj przyciskiem „+ Miejsce”. Nazwa i pinezka ustawią się same.</div>`}
+    ${fabHtml('place-new', '+ Miejsce')}`;
   if (S.map) S.map.destroy();
-  const v = S.mapView;
-  S.map = createMap($('#map'), { ...(v || { lat: 35.3, lng: 24.5, z: 5 }), onMarker: id => pinCard(id), onTap: () => pinCard(null), onLocate: () => locateMe(true) });
-  if (S.me) S.map.setMe(S.me);
+  S.map = createMap($('#map'), { ...(S.mapView || { lat: 35.3, lng: 24.5, z: 5 }), preview: true, onMarker: id => pinCard(id), onTap: openFullMap, onExpand: openFullMap, onLocate: () => locateMe(true) });
+  fillMap(S.map, 44);
   if (LS.get('geo_on') && !S.geoWatch) locateMe(false);
-  const ordered = day !== 'all' && day !== 'none';
-  S.map.setMarkers(list.map((p, i) => ({ id: p.id, lat: p.lat, lng: p.lng, kind: p.kind, label: kindIcon(p.kind), title: p.name, muted: p.visited, badge: ordered ? i + 1 : null })));
-  S.map.setPath(ordered ? list : []);
-  if (!v) {
-    if (list.some(p => p.lat != null)) S.map.fit(56);
-    else destCenter().then(c => { if (c && S.map && !S.mapView) S.map.setView(c.lat, c.lng, 9); }).catch(() => {});
-  }
-  const keep = () => { if (S.map) { const c = S.map.center(); S.mapView = { lat: c.lat, lng: c.lng, z: S.map.zoom }; } };
-  $('#map').addEventListener('pointerup', () => setTimeout(keep, 50));
-  $('#map').addEventListener('wheel', () => setTimeout(keep, 50));
   fixMissingCoords().catch(() => {});
 }
+// Mapa na cały ekran: poziom w historii jak okienko, szczegóły miejsca otwierają się nad nią
+function openFullMap() {
+  if (S.full) return;
+  const el = openViewer(`<div class="mapfull" role="dialog" aria-modal="true" aria-label="Mapa wyjazdu"><div id="map-full"></div>
+    <button class="mapfull-x" data-act="viewer-close" aria-label="Zamknij mapę">${I.close}</button>
+    <div class="day-chips">${S.places.length ? dayChips() : ''}</div><div class="pin-card" id="pin-card-full" hidden></div></div>`, {
+    onClose: () => {
+      if (!S.full) return;
+      const c = S.full.map.center();
+      if ([c.lat, c.lng, S.full.map.zoom].join() !== S.full.start) S.mapView = { lat: c.lat, lng: c.lng, z: S.full.map.zoom };   // przesunięta: podgląd pokazuje to samo
+      S.full.map.destroy(); S.full = null;
+      if (route().tab === 'miejsca') { const y = scrollY; paintPlaces(); scrollTo(0, y); }
+    },
+    refresh: () => drawFullMap(),
+  });
+  S.full = { el, map: createMap(el.querySelector('#map-full'), { lat: 35.3, lng: 24.5, z: 5, onMarker: pinCard, onTap: () => pinCard(null), onLocate: () => locateMe(true) }) };
+  fillMap(S.full.map, 70);
+  const c = S.full.map.center(); S.full.start = [c.lat, c.lng, S.full.map.zoom].join();
+  if (S.pin) pinCard(S.pin);
+}
+function drawFullMap(reset = false) {
+  if (!S.full) return;
+  const c = S.full.map.center(); S.full.el.querySelector('.day-chips').innerHTML = S.places.length ? dayChips() : '';
+  S.mapView = reset ? null : { lat: c.lat, lng: c.lng, z: S.full.map.zoom };
+  fillMap(S.full.map, 70); pinCard(S.pin);
+}
+const activeMap = () => S.full?.map || S.map;
 function pinCard(id) {
-  const box = $('#pin-card'); if (!box) return;
-  S.map?.select(id);
+  const box = $(S.full ? '#pin-card-full' : '#pin-card'); if (!box) return;
   const p = id && S.places.find(x => x.id === id);
+  S.pin = p ? id : null; activeMap()?.select(S.pin);
   if (!p) { box.hidden = true; return; }
   const nav = placeNav(p);
   box.hidden = false;
@@ -961,7 +1013,8 @@ function openPlaceForm(id, preset = {}) {
   const days = tripDates(), selDay = p?.day || preset.day || '';
   sheet(`<h2>${p ? 'Edytuj miejsce' : preset.title || 'Nowe miejsce'}</h2>
   <form class="form" data-form="place" data-id="${p?.id || ''}" ${preset.kind ? 'data-kind-set="1"' : ''}>
-    <label class="f">Link z Map Google<textarea class="i" name="link" rows="2" placeholder="Wklej link z „Udostępnij” w Mapach Google" autocomplete="off">${esc(p?.url && isGoogleMaps(p.url) ? p.url : '')}</textarea></label>
+    ${navigator.clipboard?.readText ? `<button type="button" class="btn ${p ? 'ghost' : ''}" data-act="link-paste">📋 Wklej link z Map Google</button>` : ''}
+    <label class="f">Link z Map Google<textarea class="i" name="link" rows="1" placeholder="Udostępnij → Kopiuj link w Mapach Google" autocomplete="off">${esc(p?.url && isGoogleMaps(p.url) ? p.url : '')}</textarea></label>
     <div class="sub" data-pick-note>${p?.lat != null ? 'Pinezka ustawiona. Możesz ją przesunąć, stukając w mapę.' : 'Nazwa i pinezka ustawią się same. Możesz też stuknąć w mapę.'}</div>
     <div class="map-box small" id="pickmap"></div>
     <button type="button" class="link" data-act="pick-here">📍 Tu, gdzie jestem</button>
@@ -1057,20 +1110,20 @@ async function fixMissingCoords() {
       if (!r.error) { Object.assign(p, vals); fixed++; }
     } catch {}
   }
-  if (fixed) { cacheTrip(); S.mapView = null; if (route().tab === 'miejsca' && !$('#layer').innerHTML) paintPlaces(); toast(fixed === 1 ? 'Dodano pinezkę na mapie' : `Dodano pinezki: ${fixed}`); }
+  if (fixed) { cacheTrip(); S.mapView = null; if (route().tab === 'miejsca') { if ($('#layer').innerHTML) S.dirty = true; else paintPlaces(); } toast(fixed === 1 ? 'Dodano pinezkę na mapie' : `Dodano pinezki: ${fixed}`); }
 }
 // Moja lokalizacja na mapie: tylko w telefonie, nigdzie nie wysyłamy. Śledzimy ją, dopóki jest otwarta zakładka Miejsca.
 const fmtDistance = km => km < 1 ? `${Math.round(km * 1000 / 10) * 10} m` : `${(km < 10 ? km.toFixed(1) : Math.round(km)).toString().replace('.', ',')} km`;
 function locateMe(center) {
   if (!navigator.geolocation) return toast('Ten telefon nie udostępnia lokalizacji.');
   S.geoCenter = center;
-  if (S.me && center) S.map?.setView(S.me.lat, S.me.lng, Math.max(S.map.zoom, 14));
+  if (S.me && center) activeMap()?.setView(S.me.lat, S.me.lng, Math.max(activeMap().zoom, 14));
   if (S.geoWatch) return;
   S.geoWatch = navigator.geolocation.watchPosition(pos => {
     S.me = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy, at: Date.now() };
     LS.set('geo_on', true);
-    S.map?.setMe(S.me);
-    if (S.geoCenter) { S.geoCenter = false; S.map?.setView(S.me.lat, S.me.lng, Math.max(S.map.zoom, 14)); }
+    S.map?.setMe(S.me); S.full?.map.setMe(S.me);
+    if (S.geoCenter) { S.geoCenter = false; activeMap()?.setView(S.me.lat, S.me.lng, Math.max(activeMap().zoom, 14)); }
   }, err => {
     stopGeo();
     if (err.code === 1) { LS.del('geo_on'); if (center) toast('Brak zgody na lokalizację. Włączysz ją w Ustawieniach telefonu → Prywatność → Lokalizacja.', 5000); }
@@ -1100,7 +1153,7 @@ async function placeSearch(f) {
 }
 
 // ----- zgłoszenia uwag i błędów -----
-const APP_VER = '2026-12-26';
+const APP_VER = '2026-12-26b';
 const FB_KINDS = { blad: 'Błąd', pomysl: 'Pomysł', inne: 'Inne' };
 const FB_STATUS = { nowe: ['Wysłane', ''], przyjete: ['Przyjęte', 'acc'], zrobione: ['Zrobione', 'ok'], odrzucone: ['Nie tym razem', ''] };
 const recentErrors = [];
@@ -1309,11 +1362,11 @@ const installNowBtn = () => `<button class="btn small" type="button" data-act="i
 function tourSlides() {
   const slides = [
     { i: '🧳', t: 'Witaj w Wanderly', p: 'Cały wyjazd w jednym miejscu: budżet, wydatki, listy i rozliczenie. Wspólne dla całej ekipy, na żywo.' },
-    { i: '👥', t: 'Wyjazd i ekipa', p: 'Załóż wyjazd przyciskiem „+ Nowy wyjazd”. W zakładce Ekipa wyślij znajomym link z zaproszeniem. Każdy ma własne konto i widzi ten sam wyjazd.' },
+    { i: '👥', t: 'Wyjazd i ekipa', p: 'Załóż wyjazd przyciskiem „+ Nowy wyjazd”, a na Pulpicie stuknij „Zaproś” i wyślij znajomym link. Każdy ma własne konto i widzi ten sam wyjazd.' },
     { i: '💶', t: 'Koszty', p: 'Przyciskiem „+ Wydatek” dodasz koszty planowane przed wyjazdem i wydane w trakcie. Euro przeliczamy po kursie NBP, a paliwo policzy kalkulator.' },
     { i: '✅', t: 'Listy', p: 'Lista do spakowania: wspólna z przypisaniem, kto co bierze, i Twoja prywatna. Do tego sprawy do załatwienia z osobą i terminem.' },
     { i: '📍', t: 'Miejsca', p: 'Zapisuj atrakcje, plaże i restauracje. Zobaczysz je na mapie, przypiszesz do dnia, a jednym stuknięciem włączysz nawigację. Zapisz też dania do spróbowania i podepnij restauracje, które je polecają.' },
-    { i: '🤝', t: 'Rozliczenie', p: 'W zakładce Ekipa widać, kto komu ile oddaje, przy jak najmniejszej liczbie przelewów. Po przelewie stuknij „Oddane”.' },
+    { i: '🤝', t: 'Rozliczenie', p: 'W Kosztach, pod „Rozliczenie”, widać, kto komu ile oddaje, przy jak najmniejszej liczbie przelewów. Po przelewie stuknij „Oddane”.' },
   ];
   if (!isStandalone()) slides.push(isIOS()
     ? { i: '📱', t: 'Dodaj do ekranu', p: 'W Safari stuknij Udostępnij (kwadrat ze strzałką), potem „Do ekranu początkowego”. Wanderly otworzysz wtedy jak zwykłą aplikację. Zaloguj się w niej tym samym kontem.', install: true }
@@ -1340,6 +1393,14 @@ function maybeTour() {
 }
 
 const actions = {
+  'link-paste': async el => {
+    const f = el.closest('form'); let t = '';
+    try { t = String(await navigator.clipboard.readText() || '').trim(); } catch { toast('Przytrzymaj pole poniżej i wybierz „Wklej”.', 4000); f.link.focus(); return; }
+    if (!f.isConnected) return;
+    if (!extractUrl(t) && !parseCoords(t)) return toast('W schowku nie ma linku. W Mapach Google stuknij „Udostępnij” i skopiuj link.', 4000);
+    f.link.value = t.slice(0, 1000); const pg = topPage(); if (pg) pg.dirty = true;
+    await placeFromLink(f);
+  },
   'pick-here': el => {
     const f = el.closest('form');
     const here = (lat, lng) => { setPick(f, lat, lng, null, 'Pinezka w miejscu, w którym jesteś.'); f._map.setView(lat, lng, 16); };
@@ -1402,7 +1463,7 @@ const actions = {
   'feedback': () => openFeedback(),
   'feedback-admin': () => openFeedbackAdmin(),
   'fb-filter': el => { UI.nest = false; paintFeedbackAdmin(el.dataset.k); },
-  'place-day': el => { S.placeDay = el.dataset.v; S.mapView = null; paintPlaces(); },
+  'place-day': el => { S.placeDay = el.dataset.v; S.mapView = null; S.pin = null; if (S.full) drawFullMap(true); else paintPlaces(); },
   'place-kind': el => {
     const k = el.dataset.k, all = Object.keys(KINDS);
     let set = S.placeKinds?.size ? new Set(S.placeKinds) : new Set(all);
@@ -1412,7 +1473,7 @@ const actions = {
   'place-focus': el => {
     const p = S.places.find(x => x.id === el.dataset.id); if (!p) return;
     if (p.lat == null) return openPlace(p.id);
-    S.map?.setView(p.lat, p.lng, Math.max(S.map.zoom, 13)); pinCard(p.id);
+    S.map?.setView(p.lat, p.lng, Math.max(S.map.zoom, 13)); S.mapView = { lat: p.lat, lng: p.lng, z: S.map.zoom }; pinCard(p.id);
     $('.tripmap')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   },
   'place': el => openPlace(el.dataset.id),
@@ -1437,9 +1498,10 @@ const actions = {
   },
   'place-delete': async el => {
     if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno?'; return; }
-    const { error } = await sb.from('places').delete().eq('id', el.dataset.id);
-    if (error) return toast(authError(error));
-    S.places = S.places.filter(x => x.id !== el.dataset.id); S.dirty = false; closeSheet(); repaint();
+    const id = el.dataset.id, r = await mutate({ op: 'delete', table: 'places', match: { id } });
+    if (r.error) return;
+    S.places = S.places.filter(x => x.id !== id); if (S.pin === id) S.pin = null;
+    cacheTrip(); S.dirty = false; closeSheet(); repaint(); toast('Usunięto');
   },
   'recommend': async () => {
     const text = 'Planuję wyjazdy w Wanderly: wspólny budżet, wydatki, listy i rozliczenie. Załóż konto i zobacz:';
@@ -1448,7 +1510,7 @@ const actions = {
     catch { toast(APP_URL, 6000); }
   },
   'tour': el => openTour(Number(el.dataset.n)),
-  'tour-end': () => { LS.set('tour_' + me(), 1); $('#layer').innerHTML = ''; if (S.dirty) { S.dirty = false; rerender(); } },
+  'tour-end': () => { if (!LS.get('tour_' + me())) markNewsSeen(); LS.set('tour_' + me(), 1); $('#layer').innerHTML = ''; if (S.dirty) { S.dirty = false; rerender(); } },
   'install': async () => { if (!installEvent) return; installEvent.prompt(); try { await installEvent.userChoice; } catch {} installEvent = null; },
   'expense': el => openExpense(el.dataset.id || null),
   'expense-delete': async el => {
@@ -1461,6 +1523,8 @@ const actions = {
     S.dirty = false; closeSheet(); repaint(); toast('Usunięto');
   },
   'cost-filter': el => { S.costFilter = el.dataset.v; paintCosts(); },
+  'cost-group': el => { LS.set('cost_group', el.dataset.v); paintCosts(); },
+  'expense-plan': () => openExpense(null, { status: 'planned' }),
   'fuel': () => openFuel(),
   'list-kind': el => { S.listKind = el.dataset.v; paintLists(); },
   'go-list': el => { S.listKind = el.dataset.kind; go('#w/' + S.trip.id + '/listy'); },
@@ -1472,9 +1536,14 @@ const actions = {
   },
   'item-edit': el => openItem(el.dataset.id),
   'item-delete': async el => {
-    const r = await mutate({ op: 'delete', table: 'list_items', match: { id: el.dataset.id } });
+    const it = S.items.find(x => x.id === el.dataset.id); if (!it) return;
+    const r = await mutate({ op: 'delete', table: 'list_items', match: { id: it.id } });
     if (r.error) return;
-    S.items = S.items.filter(x => x.id !== el.dataset.id); cacheTrip(); S.dirty = false; closeSheet(); repaint();
+    S.items = S.items.filter(x => x !== it); cacheTrip(); S.dirty = false; closeSheet(); repaint();
+    toast(`Usunięto „${it.title.length > 24 ? it.title.slice(0, 23) + '…' : it.title}”`, 6000, async () => {
+      const b = await mutate({ op: 'insert', table: 'list_items', values: it }); if (b.error) return;
+      if (S.trip?.id === it.trip_id && !S.items.some(x => x.id === it.id)) { S.items.push(it); S.items.sort((a, z) => (a.position ?? 0) - (z.position ?? 0)); cacheTrip(); repaint(); }
+    });
   },
   'item-cost': el => {
     const i = S.items.find(x => x.id === el.dataset.id); if (!i) return;
@@ -1484,12 +1553,12 @@ const actions = {
     const row = { id: crypto.randomUUID(), trip_id: S.trip.id, from_member: el.dataset.from, to_member: el.dataset.to, amount_pln: Number(el.dataset.amount), created_at: new Date().toISOString() };
     const r = await mutate({ op: 'insert', table: 'settlements', values: row });
     if (r.error) return;
-    S.settlements.push(row); cacheTrip(); paintCrew(); toast('Zapisano spłatę');
+    S.settlements.push(row); cacheTrip(); repaint(); toast('Zapisano spłatę');
   },
   'unsettle': async el => {
     const r = await mutate({ op: 'delete', table: 'settlements', match: { id: el.dataset.id } });
     if (r.error) return;
-    S.settlements = S.settlements.filter(x => x.id !== el.dataset.id); cacheTrip(); paintCrew();
+    S.settlements = S.settlements.filter(x => x.id !== el.dataset.id); cacheTrip(); repaint();
   },
   'go': el => go(el.dataset.to),
   'tab': el => go(el.dataset.to, { replace: true }),
@@ -1519,7 +1588,7 @@ const actions = {
     }
     busy(el, true);
     await sb.auth.signOut();
-    const keep = k => k === 'wly_theme' || k === 'wly_noinstall' || k.startsWith('wly_tour_');
+    const keep = k => k === 'wly_theme' || k === 'wly_noinstall' || k === 'wly_news_seen' || k.startsWith('wly_tour_');
     try { for (const k of Object.keys(localStorage)) if (k.startsWith('wly_') && !keep(k)) localStorage.removeItem(k); } catch {}
     try { await caches.delete(TICKET_CACHE); } catch {}
     banner();
@@ -1544,7 +1613,7 @@ const actions = {
     busy(el, true);
     const { error } = await sb.from('trips').delete().eq('id', S.trip.id);
     if (error) { busy(el, false); return toast(authError(error)); }
-    LS.del('trip_' + S.trip.id); S.trip = null; S.trips = null; toast('Wyjazd usunięty'); goUp('#');
+    forgetTrip(S.trip.id); toast('Wyjazd usunięty'); goUp('#');
   },
   'add-guest': () => {
     sheet(`<h2>Osoba bez konta</h2><form class="form" data-form="guest">
@@ -1556,13 +1625,13 @@ const actions = {
     if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno?'; return; }
     const { error } = await sb.from('trip_members').delete().eq('id', el.dataset.id);
     if (error) return toast(authError(error));
-    await loadTrip(S.trip.id); paintCrew();
+    await loadTrip(S.trip.id); repaint();
   },
   'leave': async el => {
     if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno?'; return; }
     const { error } = await sb.from('trip_members').delete().eq('id', myMember().id);
     if (error) return toast(authError(error));
-    LS.del('trip_' + S.trip.id); S.trip = null; S.trips = null; toast('Wypisano z wyjazdu'); goUp('#');
+    forgetTrip(S.trip.id); toast('Wypisano z wyjazdu'); goUp('#');
   },
   'join': async el => {
     busy(el, true);
@@ -1573,7 +1642,7 @@ const actions = {
   'decline': () => { LS.del('invite'); goUp('#'); },
 };
 
-Object.assign(actions, planActions, extraActions, pushActions, dishActions);
+Object.assign(actions, planActions, extraActions, pushActions, dishActions, dashActions, newsActions);
 const forms = {
   async 'email-invite'(f, btn) {
     const email = String(new FormData(f).get('email') || '').trim(), err = f.querySelector('[data-err]');
@@ -1648,13 +1717,14 @@ const forms = {
     if (lat == null && url) { const c = parseCoords(url); if (c) ({ lat, lng } = c); }
     const row = { name, kind: d.get('kind') || 'sight', lat, lng, address: d.get('address') || null, url: url || null,
       note: String(d.get('note') || '').trim() || null, day: d.get('day') || null, start_time: d.get('start_time') || null };
-    const newId = f.dataset.id ? null : crypto.randomUUID();
-    const q = f.dataset.id ? sb.from('places').update(row).eq('id', f.dataset.id) : sb.from('places').insert({ ...row, id: newId, trip_id: S.trip.id });
-    const { error } = await q;
-    if (error) { err.textContent = authError(error); return busy(btn, false); }
-    S.newPlaceId = newId;
+    const isNew = !f.dataset.id, id = f.dataset.id || crypto.randomUUID();
+    const full = { ...row, id, trip_id: S.trip.id, visited: false, position: 0, created_by: me(), created_at: new Date().toISOString() };
+    const r = await mutate(isNew ? { op: 'insert', table: 'places', values: { ...row, id, trip_id: S.trip.id } } : { op: 'update', table: 'places', match: { id }, values: row });
+    if (r.error) { err.textContent = authError(r.error); return busy(btn, false); }
+    if (isNew) { S.places.push(full); S.newPlaceId = id; } else Object.assign(S.places.find(x => x.id === id) || {}, row);
     if (lat != null) S.mapView = { lat, lng, z: Math.max(S.mapView?.z || 12, 12) };
-    await loadTrip(S.trip.id); S.dirty = false; closeSheet(); repaint(); toast(f.dataset.id ? 'Zapisano' : 'Dodano miejsce');
+    cacheTrip(); S.dirty = false; closeSheet(); if (lat != null) S.full?.map.setView(lat, lng, Math.max(S.full.map.zoom, 12)); repaint();
+    toast(r.queued ? 'Zapisano w telefonie, wyślę po powrocie internetu' : isNew ? 'Dodano miejsce' : 'Zapisano');
   },
   async expense(f, btn) {
     const v = readExpense(f), err = f.querySelector('[data-err]'), fail = m => { err.textContent = m; busy(btn, false); };
@@ -1775,7 +1845,7 @@ const forms = {
     if (!name) { f.querySelector('[data-err]').textContent = 'Podaj imię.'; return busy(btn, false); }
     const { error } = await sb.from('trip_members').insert({ trip_id: S.trip.id, display_name: name, role: 'member' });
     if (error) { f.querySelector('[data-err]').textContent = authError(error); return busy(btn, false); }
-    await loadTrip(S.trip.id); S.dirty = false; closeSheet(); paintCrew();
+    await loadTrip(S.trip.id); S.dirty = false; closeSheet(); repaint();
   },
   async profile(f, btn) {
     const name = String(new FormData(f).get('name') || '').trim();
@@ -1814,37 +1884,74 @@ window.addEventListener('hashchange', ev => {
   const prev = normHash(new URL(ev.oldURL).hash), cur = normHash(location.hash);
   NAV.scroll.set(prev, scrollY);
   let back = false;
-  if (NAV.replace) { NAV.stack[NAV.stack.length - 1] = cur; NAV.replace = false; }
+  if (NAV.jump != null && NAV.stack[NAV.jump] === cur) { NAV.stack.length = NAV.jump + 1; back = true; }
+  else if (NAV.replace) { NAV.stack[NAV.stack.length - 1] = cur; NAV.replace = false; }
   else if (NAV.stack.length > 1 && NAV.stack.at(-2) === cur) { NAV.stack.pop(); back = true; }
   else NAV.stack.push(cur);
+  NAV.jump = null; S.addOpen = false;
   if (NAV.stack.length > 60) NAV.stack.splice(0, NAV.stack.length - 60);
-  if (UI.pages.length || $('#layer').innerHTML) { UI.pages = []; $('#layer').innerHTML = ''; }
+  if (UI.pages.length || $('#layer').innerHTML) { UI.pages = []; S.full?.map.destroy(); S.full = null; $('#layer').innerHTML = ''; }
   Promise.resolve(render()).then(() => { if (back && NAV.scroll.has(cur)) scrollTo(0, NAV.scroll.get(cur)); });
 });
 const online = async () => {
   banner();
-  if (navigator.onLine && queued().length && S.session) { await flush(); const r = route(); if (r.name === 'trip' && S.trip) { try { await loadTrip(S.trip.id); } catch {} if (!$('#layer').innerHTML) paintTrip(r); } }
+  if (navigator.onLine && S.session) { if (queued().length) await flush(); refresh(); }
 };
 window.addEventListener('online', online); window.addEventListener('offline', online);
-setTimeout(online, 1500);
+setTimeout(() => { banner(); if (navigator.onLine && S.session && queued().length) flush().then(refresh); }, 1500);
 
 // ===================== Start =====================
+// Sesja zapisana w telefonie: aplikacja rusza od razu, a odświeżenie logowania idzie w tle. Bez internetu (także z wygasłym
+// tokenem) biblioteka zgłasza „brak sesji”, choć nadal leży ona w pamięci telefonu: wtedy nie pokazujemy ekranu logowania.
+function storedSession() {
+  try { const x = JSON.parse(localStorage.getItem('wly-auth')); return x?.user?.id && x.refresh_token ? x : null; } catch { return null; }
+}
+let entered = false;
+async function enter() {   // raz po zalogowaniu, gdy sesja jest potwierdzona
+  if (entered) return; entered = true;
+  try { await withTimeout(loadProfile(), LOAD_MS); } catch (e) { console.warn(e); }
+  if (!S.profile) S.profile = { id: me(), display_name: (S.session?.user?.email || '').split('@')[0] || 'Ty' };
+  sb.rpc('is_admin').then(({ data }) => { S.admin = data === true; }).catch(() => {});
+  loadFeedback().then(() => { if (fbUnseen() && ['home', 'konto'].includes(route().name) && !$('#layer').innerHTML) render(); }).catch(() => {});
+}
+const goIn = () => { if (LS.get('invite') && route().name !== 'zaproszenie') location.hash = '#zaproszenie'; else render(); if (LS.get('tour_' + me())) setTimeout(maybeNews, 900); };
 sb.auth.onAuthStateChange((event, session) => {
-  const had = !!S.session;
-  S.session = session;
-  if (event === 'PASSWORD_RECOVERY') { location.hash = '#nowe-haslo'; return; }
-  if (event === 'SIGNED_OUT') { S.profile = null; S.trips = null; S.trip = null; S.authMode = 'login'; render(); return; }
-  if (session && !had) setTimeout(async () => {
-    try { await loadProfile(); } catch (e) { console.error(e); }
-    sb.rpc('is_admin').then(({ data }) => { S.admin = data === true; }).catch(() => {});
-    loadFeedback().then(() => { if (fbUnseen() && ['home', 'konto'].includes(route().name)) render(); }).catch(() => {});
-    if (LS.get('invite') && route().name !== 'zaproszenie') location.hash = '#zaproszenie'; else render();
-  }, 0);
+  if (event === 'PASSWORD_RECOVERY') { S.session = session; location.hash = '#nowe-haslo'; return; }
+  if (event === 'SIGNED_OUT') { entered = false; S.session = null; S.profile = null; S.trips = null; S.trip = null; S.authMode = 'login'; if (['konto', 'trip'].includes(route().name)) go('#', { replace: true }); else render(); return; }
+  if (!session) {
+    if (storedSession()) return;   // brak sieci przy odświeżaniu: zostajemy na kopii z telefonu
+    if (S.session || event === 'INITIAL_SESSION') { S.session = null; render(); }
+    return;
+  }
+  const had = !!S.session; S.session = session;
+  if (!entered) setTimeout(() => (had ? enter().then(refresh) : enter().then(goIn)), 0);
 });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-sb.auth.getSession().then(({ data }) => { if (!data.session) render(); });
+// Nowa wersja: pobiera się w tle, a strona przeładowuje się sama tuż po starcie albo przy powrocie do aplikacji,
+// nigdy z otwartym okienkiem ani w trakcie pisania
+if ('serviceWorker' in navigator) {
+  const sw = navigator.serviceWorker, t0 = Date.now(); let had = !!sw.controller, ready = false, checked = Date.now(), reg = null;
+  const calm = () => !$('#layer').innerHTML && !typing();
+  sw.register('sw.js').then(r => { reg = r; }).catch(() => {});
+  sw.addEventListener('controllerchange', () => {
+    if (!had) { had = true; return; }   // pierwsza instalacja, nie aktualizacja
+    if (Date.now() - t0 < 15000 && calm()) location.reload(); else ready = true;
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (ready && calm()) return location.reload();
+    if (reg && Date.now() - checked > 30 * 60000) { checked = Date.now(); reg.update().catch(() => {}); }
+  });
+}
+{
+  const saved = storedSession();
+  if (saved && !/access_token|type=recovery|error_description/.test(location.hash)) {
+    S.session = saved;
+    S.profile = LS.get('profile') || { id: saved.user.id, display_name: saved.user.user_metadata?.display_name || (saved.user.email || '').split('@')[0] || 'Ty' };
+    setTimeout(goIn, 0);
+  }
+}
 
 // Wspólne rzeczy dla modułów (plan, pogoda, tryb offline, dodatki)
 export { S, sb, $, LS, esc, toast, sheet, closeSheet, closeAll, sheetNow, openViewer, go, busy, repaint, loadTrip, money, shortDate, dayLabel, dayNo, tripDates, kindIcon, tkIcon,
   openPlace, openPlaceForm, openTicket, openItem, authError, mutate, destCenter, memberName, catOf, catIcon, myMember, isOrganizer, cacheTrip, APP_URL,
-  placeNav, fmtDistance, openOnce, placesSeg };
+  placeNav, fmtDistance, openOnce, placesSeg, me, itemRow, ticketRow, fabHtml, costsSeg, I };

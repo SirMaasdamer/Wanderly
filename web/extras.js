@@ -97,9 +97,9 @@ function pickTemplate(items, name) {
 // ===================== Podsumowanie =====================
 let sumMap = null;
 export function paintSummary() {
-  const t = S.trip, sum = summarize(S.expenses, t.budget, myMember()?.id), bal = balances(S.members, S.expenses, S.settlements);
+  const t = S.trip, sum = summarize(S.expenses, t.budget, myMember()?.id), onlySpent = summarize(S.expenses.filter(e => e.status === 'spent'), null), bal = balances(S.members, S.expenses, S.settlements);
   const days = tripDays(t.start_date, t.end_date), byDay = spendByDay(S.expenses), maxDay = Math.max(1, ...byDay.map(x => x.total));
-  const maxCat = Math.max(1, ...sum.byCategory.map(c => c.total));
+  const maxCat = Math.max(1, ...onlySpent.byCategory.map(c => c.total));
   const visited = S.places.filter(p => p.visited), n = S.members.length;
   const paid = id => S.expenses.filter(e => e.status === 'spent' && e.paid_by === id).reduce((s, e) => s + Number(e.amount_pln), 0);
   const share = id => S.expenses.filter(e => e.status === 'spent').reduce((s, e) => s + Number((e.expense_shares || []).find(x => x.member_id === id)?.amount_pln || 0), 0);
@@ -111,12 +111,13 @@ export function paintSummary() {
       <div class="stat"><small>${days ? 'Średnio dziennie' : 'Zaplanowane'}</small><strong>${days ? money(Math.round(sum.spent / days)) : money(sum.planned)}</strong></div>
       <div class="stat"><small>Miejsca zaliczone</small><strong class="num">${visited.length} / ${S.places.length}</strong></div>
     </div>
-    ${t.budget != null ? `<div class="card mine"><span>Budżet ${esc(fmtMoney(t.budget))}</span><strong class="${sum.spent > t.budget ? 'neg' : ''}">${sum.spent > t.budget ? 'przekroczony o ' + esc(fmtMoney(sum.spent - t.budget)) : 'zostało ' + esc(fmtMoney(t.budget - sum.spent))}</strong></div>` : ''}
+    ${t.budget != null ? `<div class="card mine budget"><div><span>${sum.left < 0 ? 'Budżet przekroczony o' : 'Zostaje w budżecie'}</span><strong class="num ${sum.left < 0 ? 'neg' : ''}">${esc(fmtMoney(Math.abs(sum.left)))}</strong></div>
+      <small>${esc(fmtMoney(t.budget))} minus wydane${sum.planned ? ` i planowane (${esc(fmtMoney(sum.planned))})` : ''}</small></div>` : ''}
     <div class="card"><div class="card-h">Kto ile</div>
-      <table class="sum-table"><thead><tr><th></th><th>Zapłacił(a)</th><th>Jego część</th><th>Saldo</th></tr></thead><tbody>
+      <table class="sum-table"><thead><tr><th></th><th>Zapłacone</th><th>Część</th><th>Saldo</th></tr></thead><tbody>
       ${S.members.map(m => { const b = bal.get(m.id) / 100; return `<tr><td>${esc(m.display_name)}</td><td class="num">${esc(fmtMoney(paid(m.id)))}</td><td class="num">${esc(fmtMoney(share(m.id)))}</td>
         <td class="num ${b > 0 ? 'pos' : b < 0 ? 'neg' : ''}">${b ? (b > 0 ? '+' : '−') + esc(fmtMoney(Math.abs(b))) : '0 zł'}</td></tr>`; }).join('')}</tbody></table></div>
-    ${sum.byCategory.length ? `<div class="card"><div class="card-h">Na co</div>${sum.byCategory.map(c => { const cat = catOf(c.category_id);
+    ${onlySpent.byCategory.length ? `<div class="card"><div class="card-h">Na co wydaliście</div>${onlySpent.byCategory.map(c => { const cat = catOf(c.category_id);
       return `<div class="bar"><span>${catIcon(cat)} ${esc(cat?.name || 'Bez kategorii')}</span><b>${money(c.total)}</b><i style="width:${Math.max(3, Math.round(c.total / maxCat * 100))}%"></i></div>`; }).join('')}</div>` : ''}
     ${byDay.length ? `<div class="card"><div class="card-h">Dzień po dniu</div><div class="day-bars">${byDay.map(x => `<div title="${esc(shortDate(x.day))}: ${esc(fmtMoney(x.total))}">
       <i style="height:${Math.max(4, Math.round(x.total / maxDay * 100))}%"></i><small>${esc(x.day.slice(8))}</small></div>`).join('')}</div></div>` : ''}
@@ -125,7 +126,7 @@ export function paintSummary() {
     <p class="sub">Plik CSV otworzysz w Excelu albo Arkuszach Google: każdy koszt w osobnym wierszu, z podziałem na osoby.</p>`;
   if (sumMap) { sumMap.destroy(); sumMap = null; }
   if (visited.length) {
-    sumMap = createMap($('#sum-map'), {});
+    sumMap = createMap($('#sum-map'), { preview: true });
     const ordered = [...visited].sort((a, b) => (a.day || '9').localeCompare(b.day || '9'));
     sumMap.setMarkers(ordered.map(p => ({ id: p.id, lat: p.lat, lng: p.lng, kind: p.kind, label: kindIcon(p.kind) })));
     sumMap.setPath(ordered.filter(p => p.day)); sumMap.fit(40);

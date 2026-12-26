@@ -5,6 +5,7 @@ import { mutate, flush, banner, queued, isNetworkError } from './offline.js';
 import { paintPlan, planCard, planActions, planForms } from './plan.js';
 import { loadWeather, weatherCard } from './weather.js';
 import { pushSection, pushActions } from './push.js';
+import { paintDishes, placeDishesHtml, dishesAt, dishCount, fromDb as dishesFromDb, dishActions, dishForms } from './dishes.js';
 import { paintSummary, paintCountry, extraActions, extraForms, attachReceipt, receiptField } from './extras.js';
 import { esc, fmtRange, tripDays, tripStatus, sortTrips, fmtMoney, parseAmount, initials, inviteFromHash, authError, plural,
   safeFileName, fileKind, fmtSize, guessMime, distanceKm, parseCoords, navLinks, extractUrl, isGoogleMaps, mapsName, mapsQueryCandidates, sharedTitle, guessKind, parseDate, isoDate, parseRate, cents, toPln, splitEqual, splitCustom, fuelCost, summarize, balances, transfers, CURRENCIES, passwordProblem, PASSWORD_MIN } from './logic.js';
@@ -76,7 +77,7 @@ function goUp(to) {
 }
 function route() {
   const h = decodeURIComponent(location.hash.replace(/^#/, ''));
-  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|miejsca|ekipa|bilety|plan|podsumowanie|kraj))?$/.exec(h);
+  const m = /^w\/([0-9a-f-]{36})(?:\/(koszty|listy|miejsca|dania|ekipa|bilety|plan|podsumowanie|kraj))?$/.exec(h);
   if (m) return { name: 'trip', id: m[1], tab: m[2] || 'pulpit' };
   if (['nowy', 'konto', 'zaproszenie', 'nowe-haslo'].includes(h)) return { name: h };
   return { name: 'home' };
@@ -174,6 +175,8 @@ function confirmDiscard(btn) {
   return false;
 }
 function uiBack(btn) { if (!UI.pages.length || !confirmDiscard(btn)) return; dropPage(false); histBack(1); }
+// Okienko o tym kluczu jest poziom niżej: cofamy się do niego, zamiast otwierać je drugi raz
+const openOnce = (key, open) => UI.pages.at(-2)?.key === key ? uiBack() : open();
 function uiCloseAll(btn) { if (!UI.pages.length || !confirmDiscard(btn)) return; closeAll(); }
 // Podgląd pliku (bilet, paragon) na cały ekran: też poziom w historii
 function openViewer(html) {
@@ -227,7 +230,7 @@ async function loadTrips() {
 }
 async function loadTrip(id) {
   if (navigator.onLine && queued().length) await flush();
-  const [t, m, c, e, st, li, pl, tk, pi] = await Promise.all([
+  const [t, m, c, e, st, li, pl, tk, pi, di] = await Promise.all([
     sb.from('trips').select('*').eq('id', id).maybeSingle(),
     sb.from('trip_members').select('id, user_id, display_name, role, created_at').eq('trip_id', id).order('created_at'),
     sb.from('categories').select('id, name, icon, position').eq('trip_id', id).order('position'),
@@ -237,14 +240,15 @@ async function loadTrip(id) {
     sb.from('places').select('*').eq('trip_id', id).order('day', { nullsFirst: false }).order('created_at'),
     sb.from('tickets').select('*').eq('trip_id', id).order('valid_on', { nullsFirst: false }).order('created_at'),
     sb.from('plan_items').select('*').eq('trip_id', id).order('day').order('at_time', { nullsFirst: false }),
+    sb.from('dishes').select('*, dish_places(place_id)').eq('trip_id', id).order('created_at'),
   ]);
-  const err = [t, m, c, e, st, li, pl, tk, pi].find(x => x.error)?.error;
+  const err = [t, m, c, e, st, li, pl, tk, pi, di].find(x => x.error)?.error;
   if (err) {
     const cached = LS.get('trip_' + id);
-    if ((!navigator.onLine || isNetworkError(err)) && cached) { Object.assign(S, cached); await refreshOffline(); return; }
+    if ((!navigator.onLine || isNetworkError(err)) && cached) { Object.assign(S, { dishes: [] }, cached); await refreshOffline(); return; }
     throw err;
   }
-  S.trip = t.data; S.members = m.data || []; S.cats = c.data || []; S.expenses = e.data || []; S.settlements = st.data || []; S.items = li.data || []; S.places = pl.data || []; S.tickets = tk.data || []; S.plan = pi.data || [];
+  S.trip = t.data; S.members = m.data || []; S.cats = c.data || []; S.expenses = e.data || []; S.settlements = st.data || []; S.items = li.data || []; S.places = pl.data || []; S.tickets = tk.data || []; S.plan = pi.data || []; S.dishes = dishesFromDb(di.data);
   await refreshOffline();
   cacheTrip();
   watchTrip(id);
@@ -252,7 +256,7 @@ async function loadTrip(id) {
 // Kopia wyjazdu w telefonie (tryb offline); po zmianach zapisanych w kolejce aktualizujemy ją od razu
 function cacheTrip() {
   if (S.trip) LS.set('trip_' + S.trip.id, { trip: S.trip, members: S.members, cats: S.cats, expenses: S.expenses, settlements: S.settlements,
-    items: S.items, places: S.places, tickets: S.tickets, plan: S.plan });
+    items: S.items, places: S.places, tickets: S.tickets, plan: S.plan, dishes: S.dishes });
 }
 // Zmiany na żywo: gdy ktoś z ekipy coś zmieni, odświeżamy widok (chyba że właśnie coś wpisujesz).
 function watchTrip(id) {
@@ -269,6 +273,7 @@ function watchTrip(id) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'places', filter: `trip_id=eq.${id}` }, onRemote)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets', filter: `trip_id=eq.${id}` }, onRemote)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'plan_items', filter: `trip_id=eq.${id}` }, onRemote)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'dishes', filter: `trip_id=eq.${id}` }, onRemote)
     .subscribe();
 }
 let remoteTimer;
@@ -448,13 +453,14 @@ function paintTrip(r) {
   if (S.map && r.tab !== 'miejsca') { S.map.destroy(); S.map = null; stopGeo(); }
   // Bilety, plan, podsumowanie i ściągawka to podstrony Pulpitu: „‹” wraca na Pulpit, a nie do listy wyjazdów
   const sub = SUBPAGES.includes(r.tab);
-  setTabs(r.id, sub ? 'pulpit' : r.tab);
+  setTabs(r.id, sub ? 'pulpit' : r.tab === 'dania' ? 'miejsca' : r.tab);
   setTop(sub ? backTop('#w/' + r.id, 'Pulpit', avatarBtn()) : backTop('#', 'Wyjazdy', avatarBtn()));
   if (r.tab === 'pulpit') return paintDashboard();
   if (r.tab === 'ekipa') return paintCrew();
   if (r.tab === 'koszty') return paintCosts();
   if (r.tab === 'listy') return paintLists();
   if (r.tab === 'miejsca') return paintPlaces();
+  if (r.tab === 'dania') return paintDishes();
   if (r.tab === 'bilety') return paintTickets();
   if (r.tab === 'plan') return paintPlan();
   if (r.tab === 'podsumowanie') return paintSummary();
@@ -871,6 +877,9 @@ async function destCenter() {
   const r = data?.[0]; if (!r) return null;
   const v = { lat: r.lat, lng: r.lng }; LS.set(key, v); return v;
 }
+// Zakładka Miejsca ma dwie części: mapa i lista dań do spróbowania
+const placesSeg = cur => `<div class="seg" role="group">${[['miejsca', 'Miejsca'], ['dania', 'Do spróbowania']].map(([k, l]) =>
+  `<button data-act="tab" data-to="#w/${S.trip.id}/${k}" aria-pressed="${cur === k}">${l}</button>`).join('')}</div>`;
 function placesFiltered() {
   const day = S.placeDay ?? 'all', kinds = S.placeKinds;
   return S.places.filter(p => (day === 'all' || (day === 'none' ? !p.day : p.day === day)) && (!kinds?.size || kinds.has(p.kind)));
@@ -885,10 +894,11 @@ function paintPlaces() {
   const keys = [...groups.keys()].sort((x, y) => (x || '9').localeCompare(y || '9'));
   const row = (p, i) => `<div class="place-row ${p.visited ? 'done' : ''}">
       <button class="kind-dot" data-kind="${p.kind}" data-act="place-focus" data-id="${p.id}" aria-label="Pokaż na mapie">${kindIcon(p.kind)}${day !== 'all' && day !== 'none' ? `<i>${i + 1}</i>` : ''}</button>
-      <button class="mid" data-act="place" data-id="${p.id}"><b>${esc(p.name)}</b><span>${esc([kindName(p.kind), p.note].filter(Boolean).join(' · '))}</span></button>
+      <button class="mid" data-act="place" data-id="${p.id}"><b>${esc(p.name)}</b><span>${esc([kindName(p.kind), dishesAt(p.id).length ? dishCount(dishesAt(p.id).length) : '', p.note].filter(Boolean).join(' · '))}</span></button>
       <button class="tick" data-act="place-visited" data-id="${p.id}" role="checkbox" aria-checked="${p.visited}" aria-label="Zaliczone: ${esc(p.name)}"></button></div>`;
   $('#view').innerHTML = `
     <div class="vh"><h1>Miejsca</h1><div class="sub">${esc(S.trip.destination || S.trip.name)} · ${S.places.length} ${plural(S.places.length, 'miejsce', 'miejsca', 'miejsc')}, ${S.places.filter(p => p.visited).length} zaliczone</div></div>
+    ${placesSeg('miejsca')}
     <div class="tripmap">
       <div id="map"></div>
       ${S.places.length ? `<div class="day-chips">${dchip('all', 'Cały wyjazd')}${days.map(d => dchip(d, dayNo(d) ? `Dzień ${dayNo(d)}` : shortDate(d))).join('')}${S.places.some(p => !p.day) ? dchip('none', 'Bez dnia') : ''}</div>` : ''}
@@ -939,6 +949,7 @@ function openPlace(id) {
     <div class="form">
       ${nav ? `<a class="btn" href="${esc(nav)}" target="_blank" rel="noopener">Otwórz w Mapach Google</a>` : '<p class="sub">To miejsce nie ma jeszcze pinezki. Edytuj je i wklej link z Map Google.</p>'}
       ${apple ? `<a class="btn ghost" href="${esc(apple)}" target="_blank" rel="noopener">Otwórz w Mapach Apple</a>` : ''}
+      ${placeDishesHtml(p)}
       ${placeTicketsHtml(p)}
       <button class="btn ghost" data-act="place-visited" data-id="${p.id}" data-close="1">${p.visited ? 'Cofnij „zaliczone”' : '✓ Zaliczone'}</button>
       <div class="row2"><button class="btn ghost" data-act="place-edit" data-id="${p.id}">Edytuj</button>
@@ -948,17 +959,17 @@ function openPlace(id) {
 function openPlaceForm(id, preset = {}) {
   const p = id ? S.places.find(x => x.id === id) : null;
   const days = tripDates(), selDay = p?.day || preset.day || '';
-  sheet(`<h2>${p ? 'Edytuj miejsce' : 'Nowe miejsce'}</h2>
-  <form class="form" data-form="place" data-id="${p?.id || ''}">
+  sheet(`<h2>${p ? 'Edytuj miejsce' : preset.title || 'Nowe miejsce'}</h2>
+  <form class="form" data-form="place" data-id="${p?.id || ''}" ${preset.kind ? 'data-kind-set="1"' : ''}>
     <label class="f">Link z Map Google<textarea class="i" name="link" rows="2" placeholder="Wklej link z „Udostępnij” w Mapach Google" autocomplete="off">${esc(p?.url && isGoogleMaps(p.url) ? p.url : '')}</textarea></label>
     <div class="sub" data-pick-note>${p?.lat != null ? 'Pinezka ustawiona. Możesz ją przesunąć, stukając w mapę.' : 'Nazwa i pinezka ustawią się same. Możesz też stuknąć w mapę.'}</div>
     <div class="map-box small" id="pickmap"></div>
     <button type="button" class="link" data-act="pick-here">📍 Tu, gdzie jestem</button>
     <input type="hidden" name="lat" value="${p?.lat ?? ''}"><input type="hidden" name="lng" value="${p?.lng ?? ''}">
     <input type="hidden" name="address" value="${esc(p?.address || '')}">
-    <label class="f">Nazwa<input class="i" name="name" maxlength="120" required value="${esc(p?.name || '')}" placeholder="np. Pałac w Knossos"></label>
+    <label class="f">Nazwa<input class="i" name="name" maxlength="120" required value="${esc(p?.name || '')}" placeholder="${preset.kind === 'food' ? 'np. Tawerna u Nikosa' : 'np. Pałac w Knossos'}"></label>
     <div class="kind-pick" role="radiogroup" aria-label="Rodzaj">${Object.entries(KINDS).map(([k, [i, l]]) =>
-      `<label data-kind="${k}"><input type="radio" name="kind" value="${k}" ${k === (p?.kind || 'sight') ? 'checked' : ''}><span>${i}</span>${l}</label>`).join('')}</div>
+      `<label data-kind="${k}"><input type="radio" name="kind" value="${k}" ${k === (p?.kind || preset.kind || 'sight') ? 'checked' : ''}><span>${i}</span>${l}</label>`).join('')}</div>
     <div class="row2"><label class="f">Dzień${days.length ? `<select class="i" name="day"><option value="">Bez dnia</option>${days.map((d, i) => `<option value="${d}" ${selDay === d ? 'selected' : ''}>Dzień ${i + 1} (${shortDate(d)})</option>`).join('')}</select>`
       : `<input class="i" name="day" type="date" value="${esc(selDay)}">`}</label>
       <label class="f">Godzina<input class="i" name="start_time" type="time" value="${esc((p?.start_time || '').slice(0, 5))}"></label></div>
@@ -1012,7 +1023,7 @@ async function placeFromLink(f) {
   }
   if (name && !f.name.value.trim()) {
     f.name.value = name;
-    const g = guessKind(name), r = f.querySelector(`[name=kind][value=${g}]`); if (r) r.checked = true;
+    const g = guessKind(name), r = f.dataset.kindSet ? null : f.querySelector(`[name=kind][value=${g}]`); if (r) r.checked = true;
   }
   if (at) { setPick(f, at.lat, at.lng, null, `Gotowe: ${name || 'pinezka ustawiona'}. Sprawdź nazwę i rodzaj.`); f._map.setView(at.lat, at.lng, 14); }
   else note.textContent = 'Nie udało się odczytać położenia z linku. Stuknij w mapę, żeby postawić pinezkę.';
@@ -1089,7 +1100,7 @@ async function placeSearch(f) {
 }
 
 // ----- zgłoszenia uwag i błędów -----
-const APP_VER = '2026-12-17';
+const APP_VER = '2026-12-26';
 const FB_KINDS = { blad: 'Błąd', pomysl: 'Pomysł', inne: 'Inne' };
 const FB_STATUS = { nowe: ['Wysłane', ''], przyjete: ['Przyjęte', 'acc'], zrobione: ['Zrobione', 'ok'], odrzucone: ['Nie tym razem', ''] };
 const recentErrors = [];
@@ -1301,7 +1312,7 @@ function tourSlides() {
     { i: '👥', t: 'Wyjazd i ekipa', p: 'Załóż wyjazd przyciskiem „+ Nowy wyjazd”. W zakładce Ekipa wyślij znajomym link z zaproszeniem. Każdy ma własne konto i widzi ten sam wyjazd.' },
     { i: '💶', t: 'Koszty', p: 'Przyciskiem „+ Wydatek” dodasz koszty planowane przed wyjazdem i wydane w trakcie. Euro przeliczamy po kursie NBP, a paliwo policzy kalkulator.' },
     { i: '✅', t: 'Listy', p: 'Lista do spakowania: wspólna z przypisaniem, kto co bierze, i Twoja prywatna. Do tego sprawy do załatwienia z osobą i terminem.' },
-    { i: '📍', t: 'Miejsca', p: 'Zapisuj atrakcje, plaże i restauracje. Zobaczysz je na mapie, przypiszesz do dnia, a jednym stuknięciem włączysz nawigację.' },
+    { i: '📍', t: 'Miejsca', p: 'Zapisuj atrakcje, plaże i restauracje. Zobaczysz je na mapie, przypiszesz do dnia, a jednym stuknięciem włączysz nawigację. Zapisz też dania do spróbowania i podepnij restauracje, które je polecają.' },
     { i: '🤝', t: 'Rozliczenie', p: 'W zakładce Ekipa widać, kto komu ile oddaje, przy jak najmniejszej liczbie przelewów. Po przelewie stuknij „Oddane”.' },
   ];
   if (!isStandalone()) slides.push(isIOS()
@@ -1370,7 +1381,7 @@ const actions = {
   'ticket-new': el => openTicketForm(null, { place: el.dataset.place || '' }),
   'ticket-edit': el => openTicketForm(el.dataset.id),
   'ticket-open': el => { const t = S.tickets.find(x => x.id === el.dataset.id); if (t) showTicketFile(t); },
-  'ticket-place': el => { if (UI.pages.at(-2)?.key === 'place:' + el.dataset.id) return uiBack(); openPlace(el.dataset.id); },
+  'ticket-place': el => openOnce('place:' + el.dataset.id, () => openPlace(el.dataset.id)),
   'ticket-delete': async el => {
     if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Na pewno usunąć?'; return; }
     const t = S.tickets.find(x => x.id === el.dataset.id); if (!t) return;
@@ -1412,7 +1423,7 @@ const actions = {
     const f = el.closest('form'), r = f._results?.[Number(el.dataset.i)]; if (!r) return;
     setPick(f, r.lat, r.lng, r.address, 'Pinezka z wyszukiwania ustawiona.');
     f._map.setView(r.lat, r.lng, 14);
-    if (!f.name.value.trim()) { f.name.value = r.name; const g = f.querySelector(`[name=kind][value=${guessKind(r.name)}]`); if (g) g.checked = true; }
+    if (!f.name.value.trim()) { f.name.value = r.name; const g = f.dataset.kindSet ? null : f.querySelector(`[name=kind][value=${guessKind(r.name)}]`); if (g) g.checked = true; }
     f.querySelector('[data-results]').innerHTML = '';
   },
   'place-visited': async el => {
@@ -1562,7 +1573,7 @@ const actions = {
   'decline': () => { LS.del('invite'); goUp('#'); },
 };
 
-Object.assign(actions, planActions, extraActions, pushActions);
+Object.assign(actions, planActions, extraActions, pushActions, dishActions);
 const forms = {
   async 'email-invite'(f, btn) {
     const email = String(new FormData(f).get('email') || '').trim(), err = f.querySelector('[data-err]');
@@ -1637,9 +1648,11 @@ const forms = {
     if (lat == null && url) { const c = parseCoords(url); if (c) ({ lat, lng } = c); }
     const row = { name, kind: d.get('kind') || 'sight', lat, lng, address: d.get('address') || null, url: url || null,
       note: String(d.get('note') || '').trim() || null, day: d.get('day') || null, start_time: d.get('start_time') || null };
-    const q = f.dataset.id ? sb.from('places').update(row).eq('id', f.dataset.id) : sb.from('places').insert({ ...row, trip_id: S.trip.id });
+    const newId = f.dataset.id ? null : crypto.randomUUID();
+    const q = f.dataset.id ? sb.from('places').update(row).eq('id', f.dataset.id) : sb.from('places').insert({ ...row, id: newId, trip_id: S.trip.id });
     const { error } = await q;
     if (error) { err.textContent = authError(error); return busy(btn, false); }
+    S.newPlaceId = newId;
     if (lat != null) S.mapView = { lat, lng, z: Math.max(S.mapView?.z || 12, 12) };
     await loadTrip(S.trip.id); S.dirty = false; closeSheet(); repaint(); toast(f.dataset.id ? 'Zapisano' : 'Dodano miejsce');
   },
@@ -1774,7 +1787,7 @@ const forms = {
   },
 };
 
-Object.assign(forms, planForms, extraForms);
+Object.assign(forms, planForms, extraForms, dishForms);
 document.addEventListener('click', ev => {
   const el = ev.target.closest('[data-act]');
   if (!el || !actions[el.dataset.act]) return;
@@ -1833,4 +1846,5 @@ sb.auth.getSession().then(({ data }) => { if (!data.session) render(); });
 
 // Wspólne rzeczy dla modułów (plan, pogoda, tryb offline, dodatki)
 export { S, sb, $, LS, esc, toast, sheet, closeSheet, closeAll, sheetNow, openViewer, go, busy, repaint, loadTrip, money, shortDate, dayLabel, dayNo, tripDates, kindIcon, tkIcon,
-  openPlace, openPlaceForm, openTicket, openItem, authError, mutate, destCenter, memberName, catOf, catIcon, myMember, isOrganizer, cacheTrip, APP_URL };
+  openPlace, openPlaceForm, openTicket, openItem, authError, mutate, destCenter, memberName, catOf, catIcon, myMember, isOrganizer, cacheTrip, APP_URL,
+  placeNav, fmtDistance, openOnce, placesSeg };

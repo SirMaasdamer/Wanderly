@@ -405,3 +405,9 @@ export function mapsQueryCandidates(q) {
   out.push(segs.join(', '));
   return [...new Set(out)];
 }
+
+// Dania: niespróbowane i spróbowane, każda grupa alfabetycznie (po polsku), bez zmiany wejścia
+export function sortDishes(list) {
+  const s = [...(list || [])].sort((a, b) => String(a.name).localeCompare(String(b.name), 'pl'));
+  return { todo: s.filter(d => !d.tried), tried: s.filter(d => d.tried) };
+}

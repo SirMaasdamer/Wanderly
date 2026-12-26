@@ -214,4 +214,13 @@ t('authError hasła', () => {
   assert.equal(L.authError({ message: 'Password should contain at least one character of each: abc, 123' }), 'Hasło musi zawierać litery i cyfry.');
 });
 
+t('sortDishes: niespróbowane i spróbowane, alfabetycznie po polsku', () => {
+  const list = [{ name: 'Żurek', tried: false }, { name: 'Musaka', tried: true }, { name: 'Ćevapi', tried: false }, { name: 'Dolma', tried: false }];
+  const r = L.sortDishes(list);
+  assert.deepEqual(r.todo.map(d => d.name), ['Ćevapi', 'Dolma', 'Żurek']);
+  assert.deepEqual(r.tried.map(d => d.name), ['Musaka']);
+  assert.equal(list[0].name, 'Żurek');
+  assert.deepEqual(L.sortDishes(null), { todo: [], tried: [] });
+});
+
 console.log(`logic: ${n} testów OK`);

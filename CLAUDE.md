@@ -13,6 +13,7 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
 - Nawigacja: zakładki wyjazdu `go(hash, { replace: true })`, podstrony (bilety, plan, podsumowanie, kraj) wracają na Pulpit,
   „‹” w nagłówku to `goUp()` (cofa w historii, jeśli cel był poprzednim ekranem). Okienka: `sheet(html, { refresh, key })`;
   okienko otwarte kliknięciem w innym okienku staje się kolejnym poziomem (pasek z „‹ poprzednie” i ✕, wpis w historii).
+  `openOnce(key, open)` cofa się, jeśli okienko o tym kluczu jest poziom niżej.
   Po zapisie `closeSheet()` wraca poziom niżej (odświeża go przez `refresh`), `closeAll()` zamyka wszystko; podgląd pliku
   przez `openViewer()`. Główny przycisk formularza w okienku trafia do stopki (wyłączenie: `data-nofoot`).
 
@@ -35,6 +36,9 @@ zakłada bazę i publikuje; właściciel testuje na telefonie i decyduje o funkc
   rozwija `resolve_maps_link(url)` (tylko adresy Google Maps), a współrzędne i nazwę wyciąga `logic.js`.
   Wzorzec domen Google jest w dwóch miejscach i musi być taki sam: `isGoogleMaps` (logic.js) i `resolve_maps_link`.
   Mapa w `web/map.js` bez bibliotek, kafelki CARTO Voyager @2x (w CSP `img-src`, podpis © OpenStreetMap © CARTO).
+- Dania do spróbowania (`web/dishes.js`, ekran `#w/<id>/dania`, przełącznik w zakładce Miejsca): `dishes` + `dish_places`
+  (restauracje, w których danie polecają; klucze złożone `(id, trip_id)` pilnują jednego wyjazdu). Zapis tylko przez
+  `save_dish(..., p_new)` w kolejce offline; w aplikacji danie ma listę `place_ids`. Na żywo słuchamy tylko `dishes`.
 - Bilety: tabela `tickets` (plik, kod, link, dzień, miejsce, `is_private` = widzi tylko autor) i prywatny kubełek
   `tickets` (ścieżka `<wyjazd>/<uuid>/<nazwa>`; dostęp do pliku daje wpis w tabeli, więc najpierw wpis, potem wysyłka).
   Pobrane pliki trzymamy offline w Cache Storage `wly-tickets` (service worker czyści tylko cache `wanderly-…`).
